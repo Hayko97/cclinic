@@ -1,20 +1,34 @@
 import { describe, expect, it } from "vitest";
+import { devopsInstructions } from "./agent-skills.js";
 import {
+  boundedText,
+  canAddTaskFor,
+  decideAfterAttempt,
+  integrationBranchName,
+  taskIdOfMerge,
+  taskMergeMessage,
   decideOutcome,
   buildDeveloperPrompt,
+  buildDiagnosisPrompt,
+  buildMissingWorkPrompt,
   buildImplementationReviewPrompt,
   buildQaPrompt,
   buildSpecReviewPrompt,
   commitMessage,
   createRunId,
   findRunCycle,
+  markWaitingFor,
   notificationText,
+  parseMissingWork,
   planRun,
   readyTasks,
   renderPlan,
   renderReport,
   runOrder,
   selectRoadmapTasks,
+  type AttemptRecord,
+  type Diagnosis,
+  type FailedStep,
   type RunState,
   type TaskContext,
   type TaskRun,
@@ -37,6 +51,10 @@ const task = (
   dependsOn,
   createdAt: TIME,
   updatedAt: TIME,
+  addedBy: "user",
+  addedInRun: null,
+  addedForTask: null,
+  role: "developer",
 });
 
 const run = (taskId: number, dependsOn: number[] = [], status: TaskRun["status"] = "waiting"): TaskRun => ({
@@ -49,6 +67,13 @@ const run = (taskId: number, dependsOn: number[] = [], status: TaskRun["status"]
   costUsd: 0,
   reason: null,
   requirementIds: [],
+  role: "developer",
+  attempt: 1,
+  attempts: [],
+  question: null,
+  answers: [],
+  waitingFor: null,
+  addedForTask: null,
 });
 
 const context: TaskContext = {
@@ -58,6 +83,8 @@ const context: TaskContext = {
   milestoneTitle: "Security",
   milestoneGoal: "Stop guessing",
   docsPath: ".luseen/sdd",
+  attempts: [],
+  answers: [],
 };
 
 describe("run IDs and branches", () => {
@@ -147,7 +174,7 @@ describe("agent prompts", () => {
       "skills",
       "The PM agent gives every approval",
       "never wait for a human",
-      "Don't commit, push or run git",
+      "Don't commit, push, merge, or change Git's branches or settings",
       ".luseen/tasks.db",
       "refine-spec",
     ]) {
@@ -236,7 +263,7 @@ describe("commits, report and notification", () => {
       "Roadmap: #1 Launch",
       "`luseen/auto/20261109-080503/run`",
       "Outcome: partial",
-      "| #1 T1 | done | `luseen/auto/20261109-080503/task-1` |",
+      "| #1 T1 | done | 1 | `luseen/auto/20261109-080503/task-1` |",
       "Stopped after 3 QA runs. Last: TC-X-001",
       "git merge luseen/auto/20261109-080503/run",
       "#4 T4",
@@ -280,5 +307,275 @@ describe("run outcome", () => {
     expect(decideOutcome([run(1, [], "done"), run(2, [], "done")], false, true)).toBe("completed");
     expect(decideOutcome([run(1, [], "done"), run(2, [], "blocked")], false, false)).toBe("partial");
     expect(decideOutcome([run(1, [], "done")], true, true)).toBe("interrupted");
+  });
+});
+
+describe("failed attempts", () => {
+  const diagnosis = (cause: Diagnosis["cause"], extra: Partial<Diagnosis> = {}): Diagnosis => ({
+    cause,
+    evidence: "TC-1 fails",
+    fix: "fix it",
+    question: "",
+    isCausedByLuseen: false,
+    ...extra,
+  });
+  const attempt = (number: number, cause: Diagnosis["cause"] | null, failedStep: FailedStep = "qa"): AttemptRecord => ({
+    number,
+    branch: `b${number}`,
+    failedStep,
+    reason: "Stopped after 3 QA runs.",
+    rounds: { specReviews: 1, qaRuns: 3, implementationReviews: 0 },
+    permissionDenials: [],
+    diagnosis: cause === null ? null : diagnosis(cause),
+  });
+  const tried = (...attempts: AttemptRecord[]): TaskRun => ({ ...run(1), attempts, attempt: attempts.length });
+
+  it("TC-AUTO-078, TC-AUTO-096: the same cause again is retried; the task needs the user only at the attempt limit", () => {
+    const same = (count: number) => tried(...Array.from({ length: count }, (_, index) => attempt(index + 1, "tests")));
+    expect(decideAfterAttempt(same(3)).kind).toBe("retry");
+    expect(decideAfterAttempt(same(7)).kind).toBe("retry");
+    const decision = decideAfterAttempt(same(8));
+    expect(decision.kind).toBe("needs-user");
+    expect(decision.kind === "needs-user" ? decision.question : "").toContain("TC-1 fails");
+    expect(decideAfterAttempt(same(3), 3).kind).toBe("needs-user");
+    // An answer starts the count again.
+    expect(decideAfterAttempt({ ...same(8), answers: [{ question: "q", answer: "a", afterAttempt: 2 }] }).kind).toBe(
+      "retry",
+    );
+  });
+
+  it("TC-AUTO-080, TC-AUTO-095: no valid diagnosis, or a needs-user one, is retried until the limit; environment and dependency go to the PM", () => {
+    expect(decideAfterAttempt(tried(attempt(1, null))).kind).toBe("retry");
+    expect(decideAfterAttempt(tried(attempt(1, null)), 1)).toMatchObject({ kind: "needs-user" });
+    const asked = tried({
+      ...attempt(1, "needs-user"),
+      diagnosis: diagnosis("needs-user", { question: "Which key?" }),
+    });
+    expect(decideAfterAttempt(asked).kind).toBe("retry");
+    expect(decideAfterAttempt(asked, 1)).toEqual({ kind: "needs-user", question: "Which key?" });
+    expect(decideAfterAttempt(tried(attempt(1, "environment")))).toMatchObject({ kind: "missing-work" });
+    expect(decideAfterAttempt(tried(attempt(1, "dependency")))).toMatchObject({ kind: "missing-work" });
+  });
+
+  it("Code review: a luseen-caused failure at an attempt limit below 3 is a luseen problem, never a question", () => {
+    const luseen: AttemptRecord = {
+      ...attempt(1, "needs-user"),
+      diagnosis: diagnosis("needs-user", { question: "Allow git merge?", isCausedByLuseen: true }),
+    };
+    expect(decideAfterAttempt(tried(luseen), 1).kind).toBe("luseen-problem");
+  });
+
+  it("Code review: branch names and task merge messages come from one place", () => {
+    expect(integrationBranchName("r1", "r0")).toBe("luseen/auto/r1/integrate-r0");
+    expect(integrationBranchName("r1", "r0", 2)).toBe("luseen/auto/r1/integrate-r0-attempt-2");
+    expect(taskIdOfMerge(taskMergeMessage({ id: 12, title: "Add search" }))).toBe(12);
+    expect(taskIdOfMerge("Bring in run r0: tasks #1")).toBeUndefined();
+  });
+
+  it("TC-AUTO-093: luseen's own limits 3 times in a row at the same step block the task, asking nothing", () => {
+    const luseen = (number: number): AttemptRecord => ({
+      ...attempt(number, "permissions"),
+      diagnosis: diagnosis("permissions", { isCausedByLuseen: true }),
+    });
+    expect(decideAfterAttempt(tried(luseen(1), luseen(2))).kind).toBe("retry");
+    expect(decideAfterAttempt(tried(luseen(1), luseen(2), luseen(3))).kind).toBe("luseen-problem");
+  });
+
+  describe("QA run 3: luseen's own limits and the attempt limit", () => {
+    const luseen = (number: number, failedStep: FailedStep = "qa"): AttemptRecord => ({
+      ...attempt(number, "permissions", failedStep),
+      diagnosis: diagnosis("permissions", { isCausedByLuseen: true }),
+    });
+
+    it("TC-AUTO-093: the 3 in a row must be at the same step, with no other cause between them", () => {
+      expect(decideAfterAttempt(tried(luseen(1, "qa"), luseen(2, "review"), luseen(3, "qa"))).kind).toBe("retry");
+      expect(decideAfterAttempt(tried(luseen(1), attempt(2, "tests"), luseen(3), luseen(4))).kind).toBe("retry");
+      expect(decideAfterAttempt(tried(attempt(1, "tests"), luseen(2), luseen(3), luseen(4))).kind).toBe(
+        "luseen-problem",
+      );
+    });
+
+    it("FR-AUTO-055: at the default limit, 3 luseen causes in a row are a luseen problem, not a question", () => {
+      const runs = [1, 2, 3, 4, 5].map((number) => attempt(number, "tests"));
+      expect(decideAfterAttempt(tried(...runs, luseen(6), luseen(7), luseen(8))).kind).toBe("luseen-problem");
+    });
+
+    it("FR-AUTO-050: an answer starts the luseen streak again", () => {
+      const answered = {
+        ...tried(luseen(1), luseen(2), luseen(3)),
+        answers: [{ question: "q", answer: "a", afterAttempt: 2 }],
+      };
+      expect(decideAfterAttempt(answered).kind).toBe("retry");
+    });
+
+    it("FR-AUTO-047, FR-AUTO-055: at a limit below 3, a cause the user can't fix isn't asked as a question", () => {
+      const question = "Merge branch luseen/auto/20261101-100000/run into main, or allow git merge, then continue.";
+      const asking = (number: number): AttemptRecord => ({
+        ...attempt(number, "needs-user"),
+        diagnosis: diagnosis("needs-user", { question, isCausedByLuseen: true }),
+      });
+      expect(decideAfterAttempt(tried(asking(1)), 1).kind).not.toBe("needs-user");
+      expect(decideAfterAttempt(tried(luseen(1), luseen(2)), 2).kind).not.toBe("needs-user");
+    });
+  });
+
+  it("TC-AUTO-080: saved text is redacted and cut to 2,000 characters, with the cut marked", () => {
+    const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const saved = boundedText(`${key} ${"x".repeat(3_000)}`);
+    expect(saved).toHaveLength(2_000);
+    expect(saved).toMatch(/\[cut: it was longer than 2,000 characters\]$/);
+    expect(saved).not.toContain(key);
+    expect(boundedText("short")).toBe("short");
+  });
+
+  it("TC-AUTO-086: the PM adds at most 3 tasks for a roadmap task, 1 for a task it added, and none below that", () => {
+    const runs = [
+      run(1),
+      { ...run(2), addedForTask: 1 },
+      { ...run(3), addedForTask: 1 },
+      { ...run(4), addedForTask: 2 },
+      { ...run(5), addedForTask: 4 },
+    ];
+    expect(canAddTaskFor(1, runs)).toBe(true);
+    expect(canAddTaskFor(1, [...runs, { ...run(6), addedForTask: 1 }])).toBe(false);
+    expect(canAddTaskFor(3, runs)).toBe(true);
+    expect(canAddTaskFor(2, runs)).toBe(false);
+    expect(canAddTaskFor(4, runs)).toBe(false);
+  });
+
+  it("TC-AUTO-087: a PM reply is a task only when it can be saved as one", () => {
+    const reply = {
+      existingTaskId: null,
+      title: "Run Postgres",
+      description: "Accepted when tests connect.",
+      spec: "",
+      role: "devops" as const,
+    };
+    expect(parseMissingWork(reply)).toEqual({
+      kind: "new",
+      title: "Run Postgres",
+      description: "Accepted when tests connect.",
+      spec: null,
+      role: "devops",
+    });
+    expect(parseMissingWork({ ...reply, existingTaskId: 4 })).toEqual({ kind: "existing", taskId: 4 });
+    expect(parseMissingWork({ ...reply, title: " " })).toBeUndefined();
+    expect(parseMissingWork({ ...reply, description: "" })).toBeUndefined();
+    expect(parseMissingWork({ ...reply, spec: "Not A Spec" })).toBeUndefined();
+    expect(parseMissingWork({ ...reply, existingTaskId: 0 })).toBeUndefined();
+  });
+
+  it("TC-AUTO-082: waiting tasks name the task needing the user they wait for, directly or not", () => {
+    const marked = markWaitingFor([run(1, [], "needs-you"), run(2, [1]), run(3, [2]), run(4), run(5, [4])]);
+    expect(marked.map((item) => item.waitingFor)).toEqual([null, 1, 1, null, null]);
+  });
+
+  it("TC-AUTO-082: the run needs you when a task waits for an answer, unless it was stopped", () => {
+    expect(decideOutcome([run(1, [], "done"), run(2, [], "needs-you")], false, false)).toBe("needs-you");
+    expect(decideOutcome([run(1, [], "open"), run(2, [], "needs-you")], false, true)).toBe("limit-reached");
+    expect(decideOutcome([run(1, [], "needs-you")], true, false)).toBe("interrupted");
+  });
+
+  it("TC-AUTO-084, TC-AUTO-088: a DevOps task gets the devops agent's instructions, and QA runs its set-up", () => {
+    const devops = { ...context, task: { ...context.task, role: "devops" as const } };
+    const prompt = buildDeveloperPrompt(devops, { kind: "implement" });
+    expect(prompt.startsWith("You are the DevOps agent.")).toBe(true);
+    for (const part of ["Docker Compose", ".env.example", "local environment"]) {
+      expect(prompt, part).toContain(part);
+    }
+    expect(prompt).toContain(devopsInstructions(context.docsPath));
+    expect(buildQaPrompt(devops)).toContain("This is a DevOps task");
+    expect(buildQaPrompt(context)).not.toContain("This is a DevOps task");
+  });
+
+  it("TC-AUTO-077, TC-AUTO-083: the developer gets every earlier diagnosis and answer, and the latest fix first", () => {
+    const history = {
+      ...context,
+      attempts: [attempt(1, "tests"), { ...attempt(2, "spec"), diagnosis: diagnosis("spec", { fix: "split it" }) }],
+      answers: [{ question: "Which key?", answer: "the test key", afterAttempt: 1 }],
+    };
+    const prompt = buildDeveloperPrompt(history, { kind: "spec", feedback: null });
+    for (const part of ["Attempt 1 failed at the qa step", "Diagnosis (spec)", "Which key?", "the test key"]) {
+      expect(prompt, part).toContain(part);
+    }
+    expect(prompt.indexOf("do this fix from the latest diagnosis: split it")).toBeLessThan(
+      prompt.indexOf("## Stage: spec"),
+    );
+    expect(buildDeveloperPrompt(context, { kind: "spec", feedback: null })).not.toContain("## First step");
+  });
+
+  it("TC-AUTO-077: the diagnosis prompt names the failure, denials, logs, transcripts, spec and causes", () => {
+    const prompt = buildDiagnosisPrompt(context, {
+      number: 2,
+      branch: "luseen/auto/r/task-7-attempt-2",
+      failedStep: "qa",
+      reason: "Stopped after 3 QA runs.",
+      permissionDenials: ["Bash: git diff"],
+      logs: [{ name: "task-7-attempt-2-qa-1", text: "connection refused" }],
+      transcriptPaths: ["/home/me/.claude/projects/x/s.jsonl"],
+      diff: "+db",
+    });
+    for (const part of [
+      "Attempt 2",
+      "Bash: git diff",
+      "connection refused",
+      "/home/me/.claude/projects/x/s.jsonl",
+      ".luseen/sdd/specs/auth/",
+      "+db",
+      "needs-user",
+      "isCausedByLuseen",
+    ]) {
+      expect(prompt, part).toContain(part);
+    }
+  });
+
+  it("TC-AUTO-094: the diagnosis and PM prompts say bringing in other work is luseen's job, never the user's", () => {
+    const diagnosisPrompt = buildDiagnosisPrompt(context, {
+      number: 1,
+      branch: "b",
+      failedStep: "qa",
+      reason: "r",
+      permissionDenials: [],
+      logs: [],
+      transcriptPaths: [],
+      diff: "",
+    });
+    expect(diagnosisPrompt).toContain(
+      "Bringing other tasks' or earlier runs' work onto the run branch is luseen's job",
+    );
+    expect(diagnosisPrompt).toContain("Never ask the user to change luseen, its agents' permissions or Git branches");
+    const missingWork = buildMissingWorkPrompt(context, diagnosis("dependency"), []);
+    expect(missingWork).toContain("Never add a task to merge or bring in other tasks' or runs' work");
+    expect(buildDeveloperPrompt(context, { kind: "implement" })).toContain("git branch -a");
+  });
+
+  it("TC-AUTO-077: the report lists failed attempts with their diagnoses, and luseen's own tool problems", () => {
+    const failed = {
+      ...attempt(1, "permissions"),
+      permissionDenials: ["Bash: git diff"],
+      diagnosis: diagnosis("permissions", { isCausedByLuseen: true, evidence: "git diff was denied" }),
+    };
+    const report = renderReport({
+      runId: "r",
+      roadmapId: 1,
+      roadmapTitle: "Launch",
+      runBranch: "luseen/auto/r/run",
+      startedAt: TIME,
+      finishedAt: TIME,
+      outcome: "completed",
+      spentUsd: 0,
+      developers: 1,
+      model: "haiku",
+      effort: "low",
+      timeoutMinutes: 30,
+      limitResetsAt: null,
+      tasks: [{ ...run(1, [], "done"), attempts: [failed], attempt: 2 }],
+      skippedInProgress: [],
+    });
+    expect(report).toContain("## Failed attempts");
+    expect(report).toContain("Cause: permissions");
+    expect(report).toContain("## luseen problems");
+    expect(report).toContain("git diff was denied");
+    expect(report).not.toContain("## Needs you");
   });
 });

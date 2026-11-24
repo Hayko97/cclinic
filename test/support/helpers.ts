@@ -259,6 +259,10 @@ export interface FakeClaudeRule {
   /** The result's `api_error_status`, such as 429. */
   readonly apiErrorStatus?: number;
   readonly write?: Readonly<Record<string, string>>;
+  /** Shell commands reported in the result's `permission_denials`. */
+  readonly permissionDenials?: readonly string[];
+  /** Shell commands the agent runs, each allowed or denied by its tool settings, as Claude Code does. */
+  readonly commands?: readonly string[];
   /** Tool calls written to the stream and the transcript, such as Read or WebSearch. */
   readonly toolUses?: readonly { readonly name: string; readonly input?: unknown }[];
   /** The turn is stopped before Claude Code writes anything to the transcript. */

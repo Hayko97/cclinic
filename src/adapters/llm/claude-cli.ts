@@ -99,6 +99,25 @@ export function findResult(events: readonly unknown[]): ResultEvent | undefined 
   return undefined;
 }
 
+const permissionDenialSchema = z.looseObject({ tool_name: z.string(), tool_input: z.unknown().optional() });
+const DENIED_INPUT_KEYS: readonly string[] = ["command", "file_path", "path", "pattern"];
+
+/**
+ * FR-AUTO-023: the tool calls Claude Code denied during the run, from the result's `permission_denials`, such as
+ * `Bash: rm tmp.txt`. An entry that isn't readable is left out, since it can't name what was denied.
+ */
+export function permissionDenials(result: ResultEvent): string[] {
+  const entries: unknown[] = Array.isArray(result["permission_denials"]) ? result["permission_denials"] : [];
+  return entries.flatMap((entry) => {
+    const parsed = permissionDenialSchema.safeParse(entry);
+    if (!parsed.success) return [];
+    const input = parsed.data.tool_input;
+    const fields = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+    const detail = DENIED_INPUT_KEYS.map((key) => fields[key]).find((value) => typeof value === "string");
+    return [typeof detail === "string" ? `${parsed.data.tool_name}: ${detail}` : parsed.data.tool_name];
+  });
+}
+
 export function resultMessage(result: ResultEvent): string {
   const errors = (result.errors ?? []).filter((item): item is string => typeof item === "string");
   return [result.result ?? "", ...errors].join(" ").trim();

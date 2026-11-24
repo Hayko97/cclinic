@@ -11,8 +11,9 @@ import { scanFolder } from "../../src/adapters/discovery/file-walker.js";
 import { createExtractor } from "../../src/adapters/extraction/extract.js";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
-import { answerPending } from "../../src/core/workflow.js";
+import { answerPending, type WorkflowState } from "../../src/core/workflow.js";
 import { installSkills } from "../../src/adapters/storage/skill-installer.js";
+import { createWorkflowTools } from "../../src/application/workflow-tools.js";
 import { createProjectServer } from "../../src/cli/mcp-command.js";
 import { runClean } from "../../src/cli/other-commands.js";
 import { createReporter } from "../../src/cli/reporter.js";
@@ -298,12 +299,17 @@ describe("steps and gates", () => {
     });
   });
 
-  it("TC-MCP-014: refuses a second change while one is open", async () => {
-    const { call } = await connect(makeProject());
+  it("TC-MCP-014: refuses a second change while one is open and the user declines to end it", async () => {
+    const root = makeProject();
+    const { call, asked } = await connect(root, ["decline"]);
     await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    const before = readFileSync(path.join(root, ".luseen/workflow/branch-main.json"), "utf8");
     const second = await call("workflow_begin", { changeType: "bug", spec: SPEC });
     expect(second).toMatchObject({ isError: true });
     expect(second["message"]).toContain("branch-main");
+    expect(second["message"]).toContain("Finish it, or call workflow_begin again and answer yes to end it");
+    expect(asked).toHaveLength(1);
+    expect(readFileSync(path.join(root, ".luseen/workflow/branch-main.json"), "utf8")).toBe(before);
   });
 
   it("TC-MCP-018: a task becomes done only when the change is approved", async () => {
@@ -954,5 +960,240 @@ describe("preview after a stop", () => {
     expect(await call("workflow_advance", { to: "approval" })).toMatchObject({ isError: true });
     await call("preview_start");
     expect(await call("workflow_advance", { to: "approval" })).toMatchObject({ isError: false });
+  });
+});
+
+describe("an open change and Git", () => {
+  function git(root: string, ...args: string[]): string {
+    return execFileSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd: root, encoding: "utf8" },
+    ).trim();
+  }
+
+  /** Commits every file Git doesn't ignore, and returns the commit's hash. */
+  function commitAll(root: string, message: string): string {
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "--allow-empty", "-m", message);
+    return git(root, "rev-parse", "HEAD");
+  }
+
+  function savedState(root: string, key: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(path.join(root, `.luseen/workflow/${key}.json`), "utf8")) as Record<string, unknown>;
+  }
+
+  it("TC-MCP-081: records the commit a change starts at, or null outside a repository", async () => {
+    const root = makeProject();
+    const base = commitAll(root, "A");
+    await (await connect(root)).call("workflow_begin", { changeType: "feature", spec: SPEC });
+    expect(savedState(root, "branch-main")["baseCommit"]).toBe(base);
+
+    const plain = makeTempFolder();
+    writeProject(plain, SPEC_FILES);
+    expect(await (await connect(plain)).call("workflow_begin", { changeType: "feature", spec: SPEC })).toMatchObject({
+      isError: false,
+    });
+    expect(savedState(plain, "branch-no-branch")["baseCommit"]).toBeNull();
+
+    const older = savedState(root, "branch-main");
+    delete older["baseCommit"];
+    writeFileSync(path.join(root, ".luseen/workflow/branch-main.json"), JSON.stringify(older));
+    const [read] = await openWorkflowStore(root).list();
+    expect(read?.baseCommit).toBeNull();
+  });
+
+  it("TC-MCP-082: a stopped change whose work was committed by hand ends by itself, and the task is left as it was", async () => {
+    const root = makeProject([[]]);
+    commitAll(root, "A");
+    const { call, asked } = await connect(root, ["approve"]);
+    await driveTo(call, "qa", 1);
+    await call("task_start", { id: 1 });
+    await failQa(call, 3);
+    expect(await call("workflow_status")).toMatchObject({ change: { status: "stopped" } });
+    writeProject(root, { "src/fix.ts": "export const fixed = true;\n" });
+    commitAll(root, "B");
+    const short = git(root, "rev-parse", "--short", "HEAD");
+    expect(await call("workflow_status")).toMatchObject({ isError: false, change: null });
+    expect(savedState(root, "task-1")).toMatchObject({
+      status: "done",
+      isCommitted: true,
+      reason: `Its work was committed outside the workflow (${short}).`,
+    });
+    expect(statusOf(root, 1)).toBe("in-progress");
+    expect(await call("workflow_begin", { changeType: "bug", spec: SPEC })).toMatchObject({ isError: false });
+    expect(asked).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "a tracked file changed",
+      (root: string) => {
+        writeProject(root, { "src/fix.ts": "changed\n" });
+      },
+      false,
+    ],
+    [
+      "an untracked file not ignored",
+      (root: string) => {
+        writeProject(root, { "notes.txt": "new\n" });
+      },
+      false,
+    ],
+    [
+      "HEAD on a branch that doesn't descend from the start",
+      (root: string) => {
+        git(root, "checkout", "-q", "--orphan", "other");
+        commitAll(root, "C");
+      },
+      false,
+    ],
+    [
+      "only luseen's own files changed",
+      (root: string) => {
+        const store = openTaskStore(path.join(root, ".luseen"), "update");
+        store?.setStatus(1, "blocked");
+        store?.close();
+        writeProject(root, { ".luseen/reviews/user-login/review.md": "# review\n" });
+      },
+      true,
+    ],
+    [
+      "only local-only files new (code review run 1: a .env and Claude Code's local settings no .gitignore lists)",
+      (root: string) => {
+        writeProject(root, { ".env": "KEY=1\n", ".claude/settings.local.json": "{}\n" });
+      },
+      true,
+    ],
+    [
+      "a tracked .env changed (QA run 4: FR-AUTO-045 keeps tracked files tracked, so it's uncommitted work)",
+      (root: string) => {
+        writeProject(root, { ".env": "KEY=1\n" });
+        commitAll(root, "C");
+        writeProject(root, { ".env": "KEY=2\n" });
+      },
+      false,
+    ],
+  ])(
+    "TC-MCP-083: with %s, the open change ends by itself only when its work is all committed",
+    async (_, change, isEnded) => {
+      const root = makeProject([[]]);
+      commitAll(root, "A");
+      const { call, asked } = await connect(root, ["no"]);
+      await call("workflow_begin", { changeType: "feature", spec: SPEC, taskId: 1 });
+      writeProject(root, { "src/fix.ts": "export const fixed = true;\n" });
+      commitAll(root, "B");
+      change(root);
+      const reply = await call("workflow_begin", { changeType: "bug", spec: SPEC });
+      if (isEnded) {
+        expect(reply).toMatchObject({ isError: false });
+        expect(asked).toEqual([]);
+        expect(savedState(root, "task-1")).toMatchObject({ status: "done", isCommitted: true });
+      } else {
+        expect(reply).toMatchObject({ isError: true });
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.message).toContain("Change task-1 is still open");
+        expect(savedState(root, "task-1")).toMatchObject({ status: "open" });
+      }
+    },
+  );
+
+  it("TC-MCP-084: on yes, a change with no base commit ends, the new one starts, and uncommitted files stay", async () => {
+    const root = makeProject([[]]);
+    const { call, asked } = await connect(root, ["yes"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC, taskId: 1 });
+    expect(savedState(root, "task-1")["baseCommit"]).toBeNull();
+    commitAll(root, "A");
+    writeProject(root, { "src/a.ts": "a\n", [`.luseen/sdd/specs/${SPEC}/spec.md`]: "# changed\n" });
+    expect(await call("workflow_begin", { changeType: "bug", spec: SPEC })).toMatchObject({ isError: false });
+    expect(asked.map((question) => question.message)).toEqual([
+      "Change task-1 is still open (spec, open). End it and start the new one? 2 files have uncommitted changes, which stay as they are.",
+    ]);
+    expect(asked[0]?.answers).toEqual(["yes", "no"]);
+    expect(savedState(root, "task-1")).toMatchObject({
+      status: "done",
+      isCommitted: false,
+      reason: "The user ended it to start another change.",
+      pending: null,
+    });
+    expect(savedState(root, "branch-main")).toMatchObject({ status: "open", changeType: "bug" });
+    expect(statusOf(root, 1)).toBe("open");
+    expect(readFileSync(path.join(root, "src/a.ts"), "utf8")).toBe("a\n");
+    expect(readFileSync(path.join(root, `.luseen/sdd/specs/${SPEC}/spec.md`), "utf8")).toBe("# changed\n");
+  });
+
+  it("TC-MCP-085: without elicitation, the question waits for luseen approve, and a yes lets the new change start", async () => {
+    const root = makeProject([[]]);
+    const { call } = await connect(root);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC, taskId: 1 });
+    const waiting = await call("workflow_begin", { changeType: "bug", spec: SPEC });
+    expect(waiting).toMatchObject({ status: "waiting-for-approval", answers: ["yes", "no"] });
+    expect(waiting["question"]).toContain("Change task-1 is still open");
+    const store = openWorkflowStore(root);
+    const old = (await store.list()).find((state) => state.key === "task-1");
+    if (old === undefined) throw new Error("No state");
+    const answered = answerPending(old, "yes", null, new Date().toISOString());
+    if ("refusal" in answered) throw new Error(answered.refusal);
+    await store.save(answered.state);
+    expect(await call("workflow_begin", { changeType: "bug", spec: SPEC })).toMatchObject({ isError: false });
+    expect(savedState(root, "task-1")).toMatchObject({
+      status: "done",
+      reason: "The user ended it to start another change.",
+    });
+    expect(savedState(root, "branch-main")).toMatchObject({ status: "open" });
+  });
+
+  it("TC-MCP-086: with the pm-agent approver, an open change is refused without asking anyone", async () => {
+    const states: WorkflowState[] = [];
+    const askUser = vi.fn();
+    const { tools } = createWorkflowTools({
+      approverMode: "pm-agent",
+      states: {
+        list: () => Promise.resolve([...states]),
+        save: (state) => {
+          const index = states.findIndex((item) => item.key === state.key);
+          if (index === -1) states.push(state);
+          else states[index] = state;
+          return Promise.resolve();
+        },
+      },
+      useTasks: (_, run) => run(undefined),
+      roadmapText: () => "",
+      askUser,
+      currentBranch: () => Promise.resolve("main"),
+      headCommit: () => Promise.resolve("a".repeat(40)),
+      readWorkSince: () => Promise.resolve({ laterCommit: null, uncommittedFiles: 0 }),
+      changedFiles: () => Promise.resolve([]),
+      runHoldingTask: () => Promise.resolve(undefined),
+      readRun: () => Promise.resolve(undefined),
+      startPreview: () => Promise.resolve({ isRunning: false, detail: "" }),
+      readDocument: () => Promise.resolve(undefined),
+      now: () => "2026-11-21T09:00:00.000Z",
+    });
+    const begin = tools.find((tool) => tool.name === "workflow_begin");
+    if (begin === undefined) throw new Error("No workflow_begin");
+    expect(await begin.run({ changeType: "feature", spec: SPEC })).toMatchObject({ isError: false });
+    const before = JSON.stringify(states);
+    const second = await begin.run({ changeType: "bug", spec: SPEC });
+    expect(second.isError).toBe(true);
+    expect(second.text).toContain("Change branch-main");
+    expect(askUser).not.toHaveBeenCalled();
+    expect(JSON.stringify(states)).toBe(before);
+  });
+
+  it("TC-MCP-087: refusals for a stopped change name it and every way past it", async () => {
+    const { call } = await connect(makeProject(), ["approve", "decline"]);
+    await driveTo(call, "qa");
+    await failQa(call, 3);
+    const advance = await call("workflow_advance", { to: "review" });
+    expect(advance).toMatchObject({ isError: true });
+    expect(advance["message"]).toContain("Change branch-main");
+    expect(advance["message"]).toContain("workflow_resume");
+    const begin = await call("workflow_begin", { changeType: "bug", spec: SPEC });
+    expect(begin).toMatchObject({ isError: true });
+    expect(begin["message"]).toContain("Change branch-main");
+    expect(begin["message"]).toContain(
+      "Finish it, or call workflow_begin again and answer yes to end it, or answer no to workflow_resume.",
+    );
   });
 });

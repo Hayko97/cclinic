@@ -329,6 +329,11 @@ body {
   color: var(--danger);
 }
 
+/* FR-GUI-091: what Commit the project committed and kept out, one line each. */
+.commit-result {
+  white-space: pre-line;
+}
+
 /* Notices float at the bottom of the screen, so they never push the page down. */
 .notice {
   position: fixed;
@@ -2990,4 +2995,40 @@ p.plan-activity > span:last-child {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--on-accent);
+}
+
+/* FR-GUI-092: a run that ended with work left, its attempts and a task's question. */
+.job-status.is-paused::before {
+  border-color: var(--progress);
+  background: var(--progress);
+}
+
+.step-attempt {
+  margin-top: var(--space-s);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.attempts {
+  display: grid;
+  gap: var(--space-l);
+}
+
+.attempt-reason {
+  margin: var(--space-xs) 0;
+  overflow-wrap: anywhere;
+}
+
+.diagnosis pre.text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.card-question {
+  color: var(--text);
+}
+
+.added-for {
+  color: var(--text-2);
 }

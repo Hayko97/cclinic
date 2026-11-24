@@ -12,6 +12,7 @@ import {
   matchRoute,
   NO_OUTPUT,
   readCookie,
+  runEnd,
   SECURITY_HEADERS,
   splitLines,
   type GuiRequest,
@@ -202,5 +203,50 @@ describe("jobs", () => {
     expect(second.lines.map((item) => item.text)).toEqual(["c", "d", "e", "f"]);
     expect(second.dropped).toBe(2);
     expect(splitLines("pa", "rt\r\nnext\nhal")).toEqual({ lines: ["part", "next"], carry: "hal" });
+  });
+
+  it("TC-GUI-149: an ended auto job's meaning comes from its result, and only a failed run says Failed", () => {
+    const out = (value: unknown) => [{ stream: "stdout" as const, text: JSON.stringify(value) }];
+    const done = (taskId: number) => ({ taskId, title: `Task ${taskId}`, status: "done", question: null });
+    const asking = { taskId: 1, title: "Task 1", status: "needs-you", question: "Which Stripe key?" };
+    expect(runEnd(0, out({ status: "success", outcome: "completed", tasks: [done(1), done(2)] }))).toMatchObject({
+      exitMeaning: "Finished: all 2 done",
+      runResult: { outcome: "completed", done: 2, needYou: 0, questions: [] },
+    });
+    const needsYou = runEnd(
+      1,
+      out({ status: "success", outcome: "needs-you", tasks: [...[2, 3, 4, 5, 6, 7].map(done), asking] }),
+    );
+    expect(needsYou.exitMeaning).toBe("Finished: 6 done, 1 need you");
+    expect(needsYou.runResult?.questions).toEqual([{ taskId: 1, title: "Task 1", question: "Which Stripe key?" }]);
+    expect(
+      runEnd(1, out({ status: "success", outcome: "partial", tasks: [done(1), { ...done(2), status: "blocked" }] }))
+        .exitMeaning,
+    ).toBe("Finished: 1 done, 1 need you");
+    expect(
+      runEnd(
+        1,
+        out({ status: "success", outcome: "limit-reached", limitResetsAt: "2026-11-21T18:00:00.000Z", tasks: [] }),
+      ).exitMeaning,
+    ).toBe("Paused: plan limit reached, resets 2026-11-21T18:00:00.000Z");
+    expect(runEnd(2, out({ status: "error", exitCode: 2, message: "There are no roadmaps to run" })).exitMeaning).toBe(
+      "Failed: There are no roadmaps to run",
+    );
+    // A crash with no JSON result says what it printed last; a stopped run is Stopped.
+    expect(runEnd(1, [{ stream: "stderr", text: "TypeError: boom" }]).exitMeaning).toBe("Failed: TypeError: boom");
+    expect(runEnd(130, out({ status: "error", message: "The automated run was stopped." }))).toEqual({
+      exitMeaning: "Stopped",
+      runResult: null,
+    });
+  });
+
+  it("FR-GUI-092: an answer to a run's question has its own route, by run and task", () => {
+    expect(matchRoute("POST", "/api/runs/20261121-120000/tasks/7/answer")).toEqual({
+      name: "run-answer",
+      runId: "20261121-120000",
+      taskId: 7,
+    });
+    expect(matchRoute("POST", "/api/runs/20261121-120000/tasks/0/answer")).toBeUndefined();
+    expect(matchRoute("POST", "/api/runs/../tasks/1/answer")).toBeUndefined();
   });
 });

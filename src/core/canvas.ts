@@ -3,7 +3,7 @@
  * transcript entries of a session, and the canvas layout (spec: gui). Pure: no I/O.
  */
 import { z } from "zod";
-import type { AgentSession, RunState } from "./automation.js";
+import type { AgentSession, RunState, TaskRun } from "./automation.js";
 import {
   LAYOUT,
   LAYOUT_MAX_COORDINATE,
@@ -17,7 +17,7 @@ import {
 import { MS_PER_MINUTE } from "./constants/limits.js";
 import { redact } from "./redaction.js";
 import { runSteps, workflowSteps, type StepsView } from "./task-steps.js";
-import type { RoadmapOverview, Task, TaskStatus } from "./tasks.js";
+import type { RoadmapOverview, Task, TaskRole, TaskStatus } from "./tasks.js";
 import { isNotesAnswer, isOpenChange, type WorkflowState } from "./workflow.js";
 
 export interface RunSource {
@@ -112,6 +112,37 @@ export interface TaskView {
   readonly change: ChangeView | null;
   /** FR-GUI-056: its workflow steps, from its run or its workflow state. */
   readonly steps: StepsView | null;
+  /** FR-AUTO-052: `devops` tasks are worked on by the DevOps agent. */
+  readonly role: TaskRole;
+  /** FR-AUTO-051: the failing task the PM added it for in a run, or null. */
+  readonly addedForTask: number | null;
+  /** FR-GUI-092: its place in the newest run it was in, with its attempts and its question. */
+  readonly run: TaskRunView | null;
+}
+
+/** FR-GUI-092: a failed attempt at a task, and its diagnosis, as the page shows them: redacted and cut. */
+export interface AttemptView {
+  readonly number: number;
+  readonly failedStep: string;
+  readonly reason: string;
+  readonly diagnosis: {
+    readonly cause: string;
+    readonly evidence: string;
+    readonly fix: string;
+  } | null;
+}
+
+export interface TaskRunView {
+  readonly runId: string;
+  readonly isLive: boolean;
+  readonly status: TaskRun["status"];
+  /** The latest attempt's number, 0 before the first starts. */
+  readonly attempt: number;
+  readonly attempts: readonly AttemptView[];
+  /** FR-AUTO-050: what it asks the user, while its status is `needs-you`. */
+  readonly question: string | null;
+  /** FR-AUTO-008: the task needing the user that it waits for. */
+  readonly waitingFor: number | null;
 }
 
 export interface RoadmapView {
@@ -148,6 +179,7 @@ export interface ContinueSettings {
   readonly model?: string;
   readonly effort?: string;
   readonly timeoutMinutes?: number;
+  readonly maxAttempts?: number;
 }
 
 export interface LiveRunView {
@@ -177,7 +209,7 @@ export interface PastRunView {
 }
 
 /** Statuses of a run that a user may continue with a new run (FR-GUI-084). */
-const CONTINUABLE_OUTCOMES: ReadonlySet<string> = new Set(["interrupted", "limit-reached"]);
+const CONTINUABLE_OUTCOMES: ReadonlySet<string> = new Set(["interrupted", "limit-reached", "needs-you"]);
 
 function continueSettings(state: RunState): ContinueSettings {
   // Read loosely, since runs saved before these fields existed have only their developers.
@@ -187,6 +219,7 @@ function continueSettings(state: RunState): ContinueSettings {
     ...(typeof saved.model === "string" ? { model: saved.model } : {}),
     ...(typeof saved.effort === "string" ? { effort: saved.effort } : {}),
     ...(typeof saved.timeoutMinutes === "number" ? { timeoutMinutes: saved.timeoutMinutes } : {}),
+    ...(typeof saved.maxAttempts === "number" ? { maxAttempts: saved.maxAttempts } : {}),
   };
 }
 
@@ -321,17 +354,34 @@ export function allSessions(sources: Pick<CanvasSources, "runs" | "workflows" | 
   ].sort(liveThenNewest);
 }
 
+type TaskInRun = { readonly run: RunSource; readonly taskRun: TaskRun };
+
+/** The newest run where the task's place passes `isShown`, and that place. */
+function newestRunOf(
+  taskId: number,
+  runs: readonly RunSource[],
+  isShown: (taskRun: TaskRun) => boolean,
+): TaskInRun | undefined {
+  const run = runs
+    .filter((source) => source.state.tasks.some((item) => item.taskId === taskId && isShown(item)))
+    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))[0];
+  const taskRun = run?.state.tasks.find((item) => item.taskId === taskId);
+  return run === undefined || taskRun === undefined ? undefined : { run, taskRun };
+}
+
+const hasStarted = (taskRun: TaskRun): boolean => taskRun.status !== "waiting";
+/** Started, or waiting for a task that needs the user (FR-AUTO-008). Runs saved before this have no `waitingFor`. */
+const isStartedOrHeld = (taskRun: TaskRun): boolean => hasStarted(taskRun) || (taskRun.waitingFor ?? null) !== null;
+
 /**
  * FR-GUI-056: the steps of the task's open change worked on by the user, else of the newest run it was in, else of
  * its newest change.
  */
 function stepsOf(taskId: number, runs: readonly RunSource[], change: WorkflowState | undefined): StepsView | null {
   if (change !== undefined && isOpenChange(change) && change.approverMode === "user") return workflowSteps(change);
-  const run = runs
-    .filter((source) => source.state.tasks.some((item) => item.taskId === taskId && item.status !== "waiting"))
-    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))[0];
-  const taskRun = run?.state.tasks.find((item) => item.taskId === taskId);
-  if (run !== undefined && taskRun !== undefined) {
+  const newest = newestRunOf(taskId, runs, hasStarted);
+  if (newest !== undefined) {
+    const { run, taskRun } = newest;
     return runSteps(
       run.sessions.filter((session) => session.taskId === taskId),
       taskRun,
@@ -339,6 +389,38 @@ function stepsOf(taskId: number, runs: readonly RunSource[], change: WorkflowSta
     );
   }
   return change === undefined ? null : workflowSteps(change);
+}
+
+/**
+ * FR-GUI-092: the task in the newest run it started in or waits for an answer in. Runs saved before attempts
+ * have none.
+ */
+function taskRunView(taskId: number, runs: readonly RunSource[]): TaskRunView | null {
+  const newest = newestRunOf(taskId, runs, isStartedOrHeld);
+  if (newest === undefined) return null;
+  const { run, taskRun } = newest;
+  const saved = taskRun as Partial<TaskRun> & Pick<TaskRun, "status">;
+  return {
+    runId: run.state.runId,
+    isLive: run.isLive,
+    status: taskRun.status,
+    attempt: saved.attempt ?? 0,
+    attempts: (saved.attempts ?? []).map((attempt) => ({
+      number: attempt.number,
+      failedStep: attempt.failedStep,
+      reason: shown(attempt.reason),
+      diagnosis:
+        attempt.diagnosis === null
+          ? null
+          : {
+              cause: attempt.diagnosis.cause,
+              evidence: shown(attempt.diagnosis.evidence),
+              fix: shown(attempt.diagnosis.fix),
+            },
+    })),
+    question: typeof saved.question === "string" ? shown(saved.question) : null,
+    waitingFor: saved.waitingFor ?? null,
+  };
 }
 
 function openThenNewest(a: WorkflowState, b: WorkflowState): number {
@@ -367,6 +449,7 @@ export function buildCanvas(sources: CanvasSources, now: Date): CanvasView {
     const isManual = change !== undefined && isOpenChange(change) && change.approverMode === "user";
     const own = sessions.filter((session) => session.taskId === task.id);
     const liveAgent = own.find((session) => session.source === "agent" && session.runId === liveRun?.state.runId);
+    const run = taskRunView(task.id, sources.runs);
     return {
       id: task.id,
       title: shown(task.title),
@@ -381,9 +464,15 @@ export function buildCanvas(sources: CanvasSources, now: Date): CanvasView {
       runId: isInRun ? liveRun.state.runId : null,
       step: isInRun ? (liveAgent?.step ?? null) : isManual ? change.step : null,
       sessions: own,
-      needsYou: change?.pending !== null && change?.pending !== undefined && change.pending.answer === null,
+      needsYou:
+        (change?.pending !== null && change?.pending !== undefined && change.pending.answer === null) ||
+        // FR-GUI-092: asked in its newest run, and not done since, such as by hand.
+        (run?.status === "needs-you" && task.status !== "done"),
       change: change === undefined ? null : changeView(change),
       steps: stepsOf(task.id, sources.runs, change),
+      role: task.role,
+      addedForTask: task.addedForTask,
+      run,
     };
   });
 

@@ -1,19 +1,87 @@
 /** Running a roadmap with developer, PM and QA agents, with no human (spec: automated-mode). */
 import { z } from "zod";
+import { devopsInstructions } from "./agent-skills.js";
 import {
+  AUTO_AGENT_DENIED_TOOLS,
   AUTO_BRANCH_PREFIX,
+  AUTO_FOLDER,
+  AUTO_LIMITS,
+  AUTO_REASON_MAX_CHARS,
+  DIAGNOSIS_LOG_MAX_CHARS,
   FIRST_RUN_ID_SUFFIX,
   MAX_REVIEW_DIFF_CHARS,
+  READ_ONLY_TOOLS,
   RUN_ID_FIELD_DIGITS,
+  RUN_LOGS_FOLDER,
   WIP_COMMIT_MARKER,
+  WORKTREE_AGENT_ALLOWED_TOOLS,
+  WRITING_TOOLS,
 } from "./constants/agents.js";
-import { findCycle, type Roadmap, type Task } from "./tasks.js";
+import { redact } from "./redaction.js";
+import {
+  findCycle,
+  specNameSchema,
+  TASK_ROLES,
+  textSchema,
+  titleSchema,
+  type Roadmap,
+  type Task,
+  type TaskRole,
+} from "./tasks.js";
 
-export const RUN_OUTCOMES = ["completed", "partial", "limit-reached", "interrupted"] as const;
+export const RUN_OUTCOMES = ["completed", "partial", "needs-you", "limit-reached", "interrupted"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-/** `open` is a task put back for a later run, after a plan usage limit was reached or the run was stopped. */
-export type TaskRunStatus = "waiting" | "running" | "done" | "blocked" | "skipped" | "open";
+/**
+ * `open` is a task put back for a later run, after a plan usage limit was reached or the run was stopped.
+ * `needs-you` is a task waiting for the user's answer (FR-AUTO-050); it's `blocked` in the task list.
+ */
+export type TaskRunStatus = "waiting" | "running" | "done" | "blocked" | "skipped" | "open" | "needs-you";
+
+/** FR-AUTO-048 */
+export const DIAGNOSIS_CAUSES = [
+  "environment",
+  "permissions",
+  "spec",
+  "implementation",
+  "tests",
+  "dependency",
+  "needs-user",
+] as const;
+export type DiagnosisCause = (typeof DIAGNOSIS_CAUSES)[number];
+
+/** The step an attempt failed at (FR-AUTO-047). */
+export type FailedStep = "spec-review" | "qa" | "review" | "merge";
+
+export const diagnosisSchema = z.object({
+  cause: z.enum(DIAGNOSIS_CAUSES),
+  evidence: z.string(),
+  fix: z.string(),
+  /** For `needs-user`, the concrete question for the user; otherwise empty. */
+  question: z.string(),
+  /** For `permissions`, whether luseen's own tool settings denied what the work needs. */
+  isCausedByLuseen: z.boolean(),
+});
+export type Diagnosis = z.infer<typeof diagnosisSchema>;
+
+/** FR-AUTO-047: one failed attempt at a task, and why. Every text is redacted and cut (FR-AUTO-048). */
+export interface AttemptRecord {
+  readonly number: number;
+  readonly branch: string;
+  readonly failedStep: FailedStep;
+  readonly reason: string;
+  readonly rounds: StageRounds;
+  readonly permissionDenials: readonly string[];
+  /** Null when no valid diagnosis came back after its reruns, which makes the task need the user. */
+  readonly diagnosis: Diagnosis | null;
+}
+
+/** FR-AUTO-050: the user's answer to a task's question, given after attempt `afterAttempt`. */
+export interface UserAnswer {
+  readonly question: string;
+  readonly answer: string;
+  readonly afterAttempt: number;
+}
 
 export interface StageRounds {
   readonly specReviews: number;
@@ -26,21 +94,80 @@ export interface TaskRun {
   readonly title: string;
   readonly dependsOn: readonly number[];
   readonly status: TaskRunStatus;
+  /** The latest attempt's task branch. */
   readonly branch: string | null;
+  /** The latest attempt's rounds (FR-AUTO-024). */
   readonly rounds: StageRounds;
   readonly costUsd: number;
   readonly reason: string | null;
   readonly requirementIds: readonly string[];
+  /** FR-AUTO-052: `devops` tasks are worked on by the DevOps agent. */
+  readonly role: TaskRole;
+  /** FR-AUTO-047: the latest attempt's number, 0 before the first starts. */
+  readonly attempt: number;
+  readonly attempts: readonly AttemptRecord[];
+  /** FR-AUTO-050: what the task asks the user, while its status is `needs-you`. */
+  readonly question: string | null;
+  readonly answers: readonly UserAnswer[];
+  /** FR-AUTO-008: the task needing the user that this waiting task waits for, directly or not. */
+  readonly waitingFor: number | null;
+  /** FR-AUTO-051: the failing task the PM added this task for in this run, or null. */
+  readonly addedForTask: number | null;
 }
 
-export const AGENT_SESSION_ROLES = ["developer", "pm", "qa", "reviewer"] as const;
+/** A task's place in a run, before any attempt. */
+export function newTaskRun(
+  task: Pick<Task, "id" | "title" | "dependsOn" | "role">,
+  status: TaskRunStatus,
+  reason: string | null,
+  addedForTask: number | null = null,
+): TaskRun {
+  return {
+    taskId: task.id,
+    title: task.title,
+    dependsOn: task.dependsOn,
+    status,
+    branch: null,
+    rounds: { specReviews: 0, qaRuns: 0, implementationReviews: 0 },
+    costUsd: 0,
+    reason,
+    requirementIds: [],
+    role: task.role,
+    attempt: 0,
+    attempts: [],
+    question: null,
+    answers: [],
+    waitingFor: null,
+    addedForTask,
+  };
+}
+
+export const AGENT_SESSION_ROLES = ["developer", "devops", "pm", "qa", "reviewer", "diagnosis"] as const;
+export type AgentRole = (typeof AGENT_SESSION_ROLES)[number];
+
+/** FR-AUTO-017: the tools each automated-run agent has. The PM and the diagnosis only read. */
+export function agentTools(role: AgentRole): {
+  readonly tools: readonly string[];
+  readonly allowedTools: readonly string[];
+  readonly deniedTools: readonly string[];
+} {
+  const isReadOnly = role === "pm" || role === "diagnosis";
+  return {
+    tools: isReadOnly ? READ_ONLY_TOOLS : WRITING_TOOLS,
+    allowedTools: isReadOnly ? READ_ONLY_TOOLS : WORKTREE_AGENT_ALLOWED_TOOLS,
+    deniedTools: AUTO_AGENT_DENIED_TOOLS,
+  };
+}
 
 /** FR-AUTO-039: which Claude Code session each agent of a run used. It never holds a prompt or output. */
 export const agentSessionSchema = z.strictObject({
   sessionId: z.uuid(),
-  taskId: z.number().int().positive(),
+  /** 0 for an integration step that brings in an earlier run (FR-AUTO-054). */
+  taskId: z.number().int().nonnegative(),
   role: z.enum(AGENT_SESSION_ROLES),
   step: z.string(),
+  /** FR-AUTO-047: the attempt at the task the agent worked on. Older session files have none, which means the first. */
+  attempt: z.number().int().positive().optional(),
   cwd: z.string(),
   transcriptPath: z.string(),
   startedAt: z.string(),
@@ -74,11 +201,27 @@ export interface RunState {
   readonly model: string;
   readonly effort: string;
   readonly timeoutMinutes: number;
+  /** FR-AUTO-056: failed attempts at a task before it needs the user. Missing in older runs' files, meaning 8. */
+  readonly maxAttempts?: number;
   /** FR-AUTO-025: when the plan limit that stopped the run resets, if Claude Code said. */
   readonly limitResetsAt: string | null;
   readonly tasks: readonly TaskRun[];
   /** In progress when the run started, so left alone (FR-AUTO-001). */
   readonly skippedInProgress: readonly { readonly taskId: number; readonly title: string }[];
+  /** FR-AUTO-053, FR-AUTO-054: earlier runs whose work this run brings in first. Missing in older runs' files. */
+  readonly earlierRuns?: readonly EarlierRunResult[];
+}
+
+/** FR-AUTO-053: an earlier run's branch with tasks merged into it that `HEAD` doesn't have. */
+export interface EarlierRun {
+  readonly runId: string;
+  readonly branch: string;
+  readonly taskIds: readonly number[];
+}
+
+export interface EarlierRunResult extends EarlierRun {
+  readonly result: "waiting" | "merged" | "integrated" | "left-out";
+  readonly reason: string | null;
 }
 
 const pad = (value: number): string => String(value).padStart(RUN_ID_FIELD_DIGITS, "0");
@@ -98,8 +241,28 @@ export function runBranchName(runId: string): string {
   return `${AUTO_BRANCH_PREFIX}/${runId}/run`;
 }
 
-export function taskBranchName(runId: string, taskId: number): string {
-  return `${AUTO_BRANCH_PREFIX}/${runId}/task-${taskId}`;
+/** The first attempt keeps the plain name; each later one gets its own branch (FR-AUTO-011, FR-AUTO-047). */
+export function taskBranchName(runId: string, taskId: number, attempt = 1): string {
+  return `${AUTO_BRANCH_PREFIX}/${runId}/task-${taskId}${attempt > 1 ? `-attempt-${attempt}` : ""}`;
+}
+
+/** FR-AUTO-054: the branch an integration attempt of an earlier run works on. */
+export function integrationBranchName(runId: string, earlierRunId: string, attempt = 1): string {
+  return `${AUTO_BRANCH_PREFIX}/${runId}/integrate-${earlierRunId}${attempt > 1 ? `-attempt-${attempt}` : ""}`;
+}
+
+/** FR-AUTO-013: the message of a task's merge into the run branch, which FR-AUTO-053 reads back. */
+const TASK_MERGE_PREFIX = "Merge task #";
+
+export function taskMergeMessage(task: Pick<Task, "id" | "title">): string {
+  return `${TASK_MERGE_PREFIX}${task.id}: ${task.title}`;
+}
+
+/** The task ID a merge commit's subject names, or undefined when it isn't a task's merge. */
+export function taskIdOfMerge(subject: string): number | undefined {
+  if (!subject.startsWith(TASK_MERGE_PREFIX)) return undefined;
+  const id = Number.parseInt(subject.slice(TASK_MERGE_PREFIX.length), 10);
+  return Number.isInteger(id) && id > 0 ? id : undefined;
 }
 
 /** The roadmap's tasks to run, in roadmap order, and those left alone because they're in progress. */
@@ -195,7 +358,117 @@ export function decideOutcome(runs: readonly TaskRun[], isInterrupted: boolean, 
   if (isInterrupted) return "interrupted";
   // A limit reached by the last call leaves nothing to continue.
   if (isLimitReached && !isAllDone) return "limit-reached";
+  if (runs.some((run) => run.status === "needs-you")) return "needs-you";
   return isAllDone ? "completed" : "partial";
+}
+
+/** FR-AUTO-008: for each waiting task, the task it depends on, directly or not, that needs the user, or null. */
+export function markWaitingFor(runs: readonly TaskRun[]): TaskRun[] {
+  const byId = new Map(runs.map((run) => [run.taskId, run]));
+  const needingYou = (run: TaskRun, seen: Set<number>): number | null => {
+    for (const id of run.dependsOn) {
+      const dependency = byId.get(id);
+      if (dependency === undefined || seen.has(id)) continue;
+      seen.add(id);
+      if (dependency.status === "needs-you") return id;
+      const found = needingYou(dependency, seen);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  return runs.map((run) => {
+    const waitingFor = run.status === "waiting" ? needingYou(run, new Set()) : null;
+    return waitingFor === run.waitingFor ? run : { ...run, waitingFor };
+  });
+}
+
+const CUT_MARK = ` [cut: it was longer than ${AUTO_REASON_MAX_CHARS.toLocaleString("en-US")} characters]`;
+
+/** FR-AUTO-048: what a run saves of an agent's text, redacted and cut, with the cut marked. */
+export function boundedText(text: string): string {
+  const redacted = redact(text).text;
+  if (redacted.length <= AUTO_REASON_MAX_CHARS) return redacted;
+  return `${redacted.slice(0, AUTO_REASON_MAX_CHARS - CUT_MARK.length)}${CUT_MARK}`;
+}
+
+export function boundedDiagnosis(diagnosis: Diagnosis): Diagnosis {
+  return {
+    ...diagnosis,
+    evidence: boundedText(diagnosis.evidence),
+    fix: boundedText(diagnosis.fix),
+    question: boundedText(diagnosis.question),
+  };
+}
+
+export type AttemptDecision =
+  | { readonly kind: "retry" }
+  | { readonly kind: "missing-work"; readonly diagnosis: Diagnosis }
+  | { readonly kind: "needs-user"; readonly question: string }
+  /** FR-AUTO-055: luseen's own limits stop the task; the user can't fix them, so nothing is asked. */
+  | { readonly kind: "luseen-problem"; readonly reason: string };
+
+/**
+ * FR-AUTO-047, FR-AUTO-050, FR-AUTO-055: what follows a failed attempt, from its diagnosis. A task is attempted again
+ * until it has failed `maxAttempts` attempts since the user last answered it; only then does it need the user. luseen's
+ * own limits, found 3 times in a row at the same step, block it with no question, since the user can't fix them.
+ */
+export function decideAfterAttempt(run: TaskRun, maxAttempts: number = AUTO_LIMITS.attempts.default): AttemptDecision {
+  const latest = run.attempts.at(-1);
+  if (latest === undefined) return { kind: "retry" };
+  const { diagnosis } = latest;
+  const answeredAfter = Math.max(0, ...run.answers.map((answer) => answer.afterAttempt));
+  const sinceAnswer = run.attempts.filter((attempt) => attempt.number > answeredAfter);
+  const recent = sinceAnswer.slice(-AUTO_LIMITS.sameCauseInARow);
+  const isLuseenEveryTime =
+    recent.length === AUTO_LIMITS.sameCauseInARow &&
+    recent.every((attempt) => attempt.diagnosis?.isCausedByLuseen === true && attempt.failedStep === latest.failedStep);
+  if (isLuseenEveryTime) {
+    return {
+      kind: "luseen-problem",
+      reason: boundedText(
+        `luseen couldn't do this task: attempts ${recent[0]?.number ?? 1} to ${latest.number} were denied what they need by luseen's own tool settings, at the ${latest.failedStep} step. Evidence: ${diagnosis?.evidence ?? latest.reason}`,
+      ),
+    };
+  }
+  if (sinceAnswer.length >= maxAttempts && diagnosis?.isCausedByLuseen === true) {
+    // Even below 3 in a row, the user can't fix luseen's own limits, so it's never a question (code review).
+    return {
+      kind: "luseen-problem",
+      reason: boundedText(
+        `luseen couldn't do this task: attempt ${latest.number} was stopped by luseen's own tool settings or limits, at the ${latest.failedStep} step. Evidence: ${diagnosis.evidence}`,
+      ),
+    };
+  }
+  if (sinceAnswer.length >= maxAttempts) {
+    const first = sinceAnswer[0]?.number ?? 1;
+    const why =
+      diagnosis === null
+        ? `luseen couldn't find out why the last one failed at the ${latest.failedStep} step: ${latest.reason}`
+        : `The last one failed at the ${latest.failedStep} step (${diagnosis.cause}). Evidence: ${diagnosis.evidence} Tried: ${diagnosis.fix}`;
+    // A diagnosis's own question is asked as it is; otherwise the question says what failed.
+    if (diagnosis !== null && diagnosis.cause === "needs-user" && diagnosis.question.trim() !== "") {
+      return { kind: "needs-user", question: diagnosis.question };
+    }
+    return {
+      kind: "needs-user",
+      question: boundedText(`Attempts ${first} to ${latest.number} failed. ${why} What should change?`),
+    };
+  }
+  if (diagnosis !== null && (diagnosis.cause === "environment" || diagnosis.cause === "dependency")) {
+    return { kind: "missing-work", diagnosis };
+  }
+  return { kind: "retry" };
+}
+
+/** FR-AUTO-051: whether the PM may add another task for this one: 3 for a roadmap task, 1 for a task it added. */
+export function canAddTaskFor(taskId: number, runs: readonly TaskRun[]): boolean {
+  const byId = new Map(runs.map((run) => [run.taskId, run]));
+  const parent = byId.get(taskId)?.addedForTask ?? null;
+  const isAddedByPm = parent !== null;
+  // A task added for an added task may lead to no more.
+  if (isAddedByPm && (byId.get(parent)?.addedForTask ?? null) !== null) return false;
+  const limit = isAddedByPm ? AUTO_LIMITS.addedTasksPerAddedTask : AUTO_LIMITS.addedTasksPerTask;
+  return runs.filter((run) => run.addedForTask === taskId).length < limit;
 }
 
 export function commitMessage(
@@ -235,13 +508,54 @@ export const implementationReviewSchema = z.object({
 });
 export type ImplementationReview = z.infer<typeof implementationReviewSchema>;
 
-export interface TaskContext {
-  readonly task: Task;
+/** FR-AUTO-051: the PM's reply about a failing task's missing work. `existingTaskId` null means a new task. */
+export const missingWorkSchema = z.object({
+  existingTaskId: z.number().int().nullable(),
+  title: z.string(),
+  description: z.string(),
+  spec: z.string().nullable(),
+  role: z.enum(TASK_ROLES),
+});
+export type MissingWorkReply = z.infer<typeof missingWorkSchema>;
+
+export type MissingWork =
+  | { readonly kind: "existing"; readonly taskId: number }
+  | {
+      readonly kind: "new";
+      readonly title: string;
+      readonly description: string;
+      readonly spec: string | null;
+      readonly role: TaskRole;
+    };
+
+/** FR-AUTO-051: the PM's reply as a task, or undefined when it can't be saved as one. */
+export function parseMissingWork(reply: MissingWorkReply): MissingWork | undefined {
+  if (reply.existingTaskId !== null) {
+    return reply.existingTaskId > 0 ? { kind: "existing", taskId: reply.existingTaskId } : undefined;
+  }
+  const title = titleSchema.safeParse(reply.title);
+  const description = textSchema.min(1).safeParse(reply.description.trim());
+  const given = reply.spec === null || reply.spec.trim() === "" ? null : reply.spec.trim();
+  const isSpecValid = given === null || specNameSchema.safeParse(given).success;
+  if (!title.success || !description.success || !isSpecValid) return undefined;
+  return { kind: "new", title: title.data, description: description.data, spec: given, role: reply.role };
+}
+
+/** Where a task sits in its roadmap. */
+export interface TaskPlace {
   readonly roadmapTitle: string;
   readonly roadmapGoal: string | null;
   readonly milestoneTitle: string;
   readonly milestoneGoal: string | null;
+}
+
+export interface TaskContext extends TaskPlace {
+  readonly task: Task;
   readonly docsPath: string;
+  /** FR-AUTO-047: the task's earlier failed attempts in this run, with their diagnoses. */
+  readonly attempts: readonly AttemptRecord[];
+  /** FR-AUTO-050: the user's answers to the task's questions. */
+  readonly answers: readonly UserAnswer[];
 }
 
 function describeTask(context: TaskContext): string {
@@ -258,7 +572,7 @@ function describeTask(context: TaskContext): string {
 const AUTOMATED_RULES = `You're working in luseen's automated mode. No human is watching, so never wait for a human or ask the user anything.
 Follow the project's AGENTS.md lifecycle and skills, except:
 - The PM agent gives every approval instead of the user. Don't ask for approval; finish your stage and stop.
-- Don't commit, push or run git. luseen commits approved work itself.
+- Don't commit, push, merge, or change Git's branches or settings. Read-only Git commands, such as git status, git diff and git branch -a, are fine. luseen commits approved work itself, and brings earlier tasks' and runs' work onto the run branch itself.
 - Don't change .luseen/tasks.db, and don't run \`luseen tasks\` commands.
 - Work only inside the current folder.`;
 
@@ -290,11 +604,77 @@ function stageInstructions(stage: DeveloperStage): string {
   }
 }
 
-/** FR-AUTO-018 */
+function oneLine(text: string): string {
+  return text.replaceAll("\n", " ");
+}
+
+function attemptText(attempt: AttemptRecord): string {
+  const { diagnosis } = attempt;
+  return [
+    `- Attempt ${attempt.number} failed at the ${attempt.failedStep} step: ${oneLine(attempt.reason)}`,
+    ...(diagnosis === null
+      ? []
+      : [`  Diagnosis (${diagnosis.cause}): ${oneLine(diagnosis.evidence)}`, `  Fix: ${oneLine(diagnosis.fix)}`]),
+  ].join("\n");
+}
+
+/** FR-AUTO-047, FR-AUTO-050: every earlier diagnosis and answer, and the latest fix as the first step. */
+function historyInstructions(context: TaskContext): string[] {
+  const latestFix = context.attempts.at(-1)?.diagnosis?.fix;
+  const latestAnswer = context.answers.at(-1);
+  return [
+    ...(context.attempts.length === 0
+      ? []
+      : [
+          "## Earlier attempts",
+          "Earlier attempts at this task failed. Don't repeat what failed.",
+          ...context.attempts.map(attemptText),
+          "",
+        ]),
+    ...(context.answers.length === 0
+      ? []
+      : [
+          "## The user's answers",
+          ...context.answers.map((answer) => `- Question: ${oneLine(answer.question)}\n  Answer: ${answer.answer}`),
+          "",
+        ]),
+    ...(latestFix === undefined && latestAnswer === undefined
+      ? []
+      : [
+          "## First step",
+          latestFix === undefined
+            ? `Before anything else, act on the user's answer: ${latestAnswer?.answer ?? ""}`
+            : `Before anything else, do this fix from the latest diagnosis: ${oneLine(latestFix)}`,
+          "",
+        ]),
+  ];
+}
+
+/** FR-AUTO-052: the `devops` agent's instructions (local-environment FR-ENV-035), with what this task asks of it. */
+function devopsTaskInstructions(docsPath: string): string {
+  return [
+    "## Your job as DevOps",
+    "Set up, inside the project, what the task needs to build, test and run: dependencies, services in Docker Compose, scripts, config files, a `.env.example`, and `.luseen/environment/environment.json`, and document how to use them.",
+    "Shell commands that name a `.env` file are denied. To make one from a template, read the template and write `.env` with the Write tool.",
+    "When the set-up needs something an agent can't install or know, such as Docker itself, a paid service or a secret, don't work around it: say exactly what the user must install or give, and stop.",
+    "",
+    devopsInstructions(docsPath),
+  ].join("\n");
+}
+
+/** FR-AUTO-018, FR-AUTO-052: the developer's prompt, or the DevOps agent's for a `devops` task. */
 export function buildDeveloperPrompt(context: TaskContext, stage: DeveloperStage): string {
-  return ["You are a developer agent.", AUTOMATED_RULES, "", describeTask(context), "", stageInstructions(stage)].join(
-    "\n",
-  );
+  const isDevops = context.task.role === "devops";
+  return [
+    isDevops ? "You are the DevOps agent." : "You are a developer agent.",
+    AUTOMATED_RULES,
+    ...(isDevops ? ["", devopsTaskInstructions(context.docsPath)] : []),
+    "",
+    describeTask(context),
+    "",
+    ...historyInstructions(context),
+    stageInstructions(stage),
+  ].join("\n");
 }
 
 /** FR-AUTO-021 */
@@ -311,9 +691,74 @@ export function buildQaPrompt(context: TaskContext): string {
       ? "Follow the test-spec skill for the spec this task created or changed, in the project's specs folder."
       : `Follow the test-spec skill for the \`${spec}\` spec, in ${context.docsPath}/specs/${spec}/.`,
     "Automate and run its test cases, including the end-to-end tests where the spec has them, and the project's full checks. If no spec covers the change, run the full checks and say so.",
+    ...(context.task.role === "devops"
+      ? [
+          "This is a DevOps task: run the set-up and start commands it added, as `.luseen/environment/environment.json` and its documentation say, check that what it starts works, then run the project's checks.",
+        ]
+      : []),
     "Don't change production code. Never weaken a test to get a pass.",
     'Reply with JSON: { "result": "pass" or "fail", "failures": [{ "testCase", "output" }], "summary" }.',
   ].join("\n");
+}
+
+/** FR-AUTO-054: what an integration step's agents need to know. */
+export interface IntegrationContext {
+  readonly earlier: EarlierRun;
+  readonly runBranch: string;
+  readonly conflicts: readonly string[];
+  /** Why the previous integration attempt failed, or null on the first. */
+  readonly feedback: string | null;
+}
+
+function describeIntegration(context: IntegrationContext): string {
+  return [
+    "## Integration",
+    `luseen is bringing the work of an earlier automated run, branch \`${context.earlier.branch}\` (tasks ${context.earlier.taskIds.map((id) => `#${id}`).join(", ")}), onto the run branch \`${context.runBranch}\`, which has other runs' work.`,
+    "luseen has started the merge in this folder. These files conflict:",
+    ...context.conflicts.map((file) => `- ${file}`),
+    ...(context.feedback === null ? [] : ["", "## Why the previous attempt failed", context.feedback]),
+  ].join("\n");
+}
+
+/** FR-AUTO-054: the developer resolves an earlier run's merge conflicts, keeping both sides' work. */
+export function buildIntegrationPrompt(context: IntegrationContext): string {
+  return [
+    "You are a developer agent.",
+    AUTOMATED_RULES,
+    "",
+    describeIntegration(context),
+    "",
+    "## Your job",
+    "Resolve every conflict by editing the files, so the work of both sides is kept and fits together: remove every conflict marker, combine both sides' dependencies, scripts, config and code, and fix whatever no longer builds. Every conflicting file must be written: for a binary file, or one deleted on one side, write the version to keep, even if it's the one already there (for the earlier run's, `git show <its branch>:<file> > <file>`), or delete it. Don't run git merge, git add or git commit: luseen commits the merge. Then run the project's install, build and checks, and fix what fails.",
+  ].join("\n");
+}
+
+/** FR-AUTO-054: QA checks the integrated work with the project's own checks. */
+export function buildIntegrationQaPrompt(context: IntegrationContext): string {
+  return [
+    "You are the QA agent. You didn't write this change.",
+    AUTOMATED_RULES,
+    "",
+    describeIntegration(context),
+    "",
+    "## Your job",
+    "A developer resolved these conflicts. Check that no conflict marker is left, then install, build and run the project's full checks and tests. Don't change production code. Never weaken a test to get a pass.",
+    'Reply with JSON: { "result": "pass" or "fail", "failures": [{ "testCase", "output" }], "summary" }.',
+  ].join("\n");
+}
+
+function earlierRunsSection(state: RunState): string[] {
+  const earlier = state.earlierRuns ?? [];
+  if (earlier.length === 0) return [];
+  return [
+    "",
+    "## Earlier runs brought in",
+    "",
+    ...earlier.map(
+      (run) =>
+        `- \`${run.branch}\` (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")}): ${run.result}${run.reason === null ? "" : `. ${oneLine(run.reason)}`}`,
+    ),
+  ];
 }
 
 function clipped(diff: string): string {
@@ -356,8 +801,187 @@ export function buildImplementationReviewPrompt(context: TaskContext, diff: stri
   ].join("\n");
 }
 
+function tail(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `[Only the last ${maxChars} characters.]\n${text.slice(-maxChars)}`;
+}
+
+export interface FailedAttempt {
+  readonly number: number;
+  readonly branch: string;
+  readonly failedStep: FailedStep;
+  readonly reason: string;
+  readonly permissionDenials: readonly string[];
+  readonly logs: readonly { readonly name: string; readonly text: string }[];
+  readonly transcriptPaths: readonly string[];
+  readonly diff: string;
+}
+
+/** FR-AUTO-048 */
+export function buildDiagnosisPrompt(context: TaskContext, attempt: FailedAttempt): string {
+  const spec = context.task.spec;
+  return [
+    "You are luseen's diagnosis agent. An attempt at a task in luseen's automated mode failed. Find out why, from the evidence, and say how the next attempt must fix it. You only read: you can't change files or run commands.",
+    "",
+    describeTask(context),
+    "",
+    "## The failed attempt",
+    `Attempt ${attempt.number}, on branch \`${attempt.branch}\`, failed at the ${attempt.failedStep} step: ${attempt.reason}`,
+    "",
+    "## Commands and tools Claude Code denied",
+    ...(attempt.permissionDenials.length === 0 ? ["None."] : attempt.permissionDenials.map((denied) => `- ${denied}`)),
+    "",
+    ...(context.attempts.length === 0 ? [] : ["## Earlier attempts", ...context.attempts.map(attemptText), ""]),
+    "## Step logs",
+    ...attempt.logs.flatMap((log) => [`### ${log.name}`, tail(log.text, DIAGNOSIS_LOG_MAX_CHARS), ""]),
+    "## Transcripts",
+    ...(attempt.transcriptPaths.length === 0
+      ? ["None were recorded."]
+      : [
+          "Read these Claude Code transcripts of the attempt's agents for details:",
+          ...attempt.transcriptPaths.map((file) => `- ${file}`),
+        ]),
+    "",
+    "## Spec",
+    spec === null
+      ? `The task had no spec; look for the one the attempt created in ${context.docsPath}/specs/.`
+      : `Read the task's spec in ${context.docsPath}/specs/${spec}/ (spec.md, validation.md and verification.md).`,
+    "",
+    "## Change (diff)",
+    attempt.diff.trim() === "" ? "(no change)" : clipped(attempt.diff),
+    "",
+    "## Your verdict",
+    "Choose the cause:",
+    "- environment: a missing dependency, service, port, tool or setting",
+    "- permissions: a command or tool was denied",
+    "- spec: the spec is wrong, unclear or too large for one task",
+    "- implementation: the code is wrong",
+    "- tests: the tests or checks are wrong or flaky",
+    "- dependency: it needs work from a task that isn't done yet",
+    "- needs-user: the fix needs something an agent can't get or decide: a secret or account, a paid service, access the agents don't have, or a product decision the spec doesn't answer. The user is asked only after many attempts, so the fix must still let the next attempt finish without it: a placeholder, a mock or a local stand-in documented for the user, or the most reasonable decision recorded in the spec",
+    "Quote the evidence from the logs. Give the fix as concrete instructions for the next attempt.",
+    "Bringing other tasks' or earlier runs' work onto the run branch is luseen's job, done before tasks start: never ask the user for it, and never give it to an agent. Never ask the user to change luseen, its agents' permissions or Git branches: they can't. When luseen's own tool settings deny what the work needs, the cause is permissions with isCausedByLuseen true.",
+    'Reply with JSON: { "cause", "evidence", "fix", "question": for needs-user, the one concrete question to ask the user, otherwise "", "isCausedByLuseen": true when luseen\'s own tool settings or limits are what stop the work, such as a denied command or a question that asks to change luseen, its permissions or Git branches, otherwise false }.',
+  ].join("\n");
+}
+
+/** FR-AUTO-051 */
+export function buildMissingWorkPrompt(
+  context: TaskContext,
+  diagnosis: Diagnosis,
+  tasks: readonly Pick<Task, "id" | "title" | "status" | "role" | "addedForTask">[],
+): string {
+  return [
+    "You are the PM in luseen's automated mode, deciding who does the work a failing task is missing. You only read: you can't change files or run commands.",
+    "",
+    describeTask(context),
+    "",
+    `## Diagnosis (${diagnosis.cause})`,
+    `Evidence: ${diagnosis.evidence}`,
+    `Fix: ${diagnosis.fix}`,
+    "",
+    "## The roadmap's tasks",
+    ...tasks.map(
+      (task) =>
+        `- #${task.id} [${task.status}] ${task.title} (${task.role}${task.addedForTask === null ? "" : `, added for #${task.addedForTask}`})`,
+    ),
+    "",
+    "Never add a task to merge or bring in other tasks' or runs' work, or to change Git branches or agents' permissions: luseen does that itself.",
+    "If one of these tasks, other than the failing one, already covers the missing work, give its ID. Otherwise, describe one new task for it: a title, a description with acceptance criteria, its spec when one fits, and its role: devops for an environment cause, developer for a dependency cause.",
+    'Reply with JSON: { "existingTaskId": the task\'s ID, or null for a new task, "title", "description", "spec": a spec name or null, "role": "devops" or "developer" }.',
+  ].join("\n");
+}
+
 function roundsText(rounds: StageRounds): string {
   return `${rounds.specReviews} spec, ${rounds.qaRuns} QA, ${rounds.implementationReviews} review`;
+}
+
+function diagnosisLines(attempt: AttemptRecord): string[] {
+  const { diagnosis } = attempt;
+  return [
+    `- Attempt ${attempt.number} (\`${attempt.branch}\`) failed at the ${attempt.failedStep} step: ${oneLine(attempt.reason)}`,
+    ...(attempt.permissionDenials.length === 0
+      ? []
+      : [`  - Denied: ${attempt.permissionDenials.map(oneLine).join("; ")}`]),
+    ...(diagnosis === null
+      ? ["  - No valid diagnosis came back."]
+      : [
+          `  - Cause: ${diagnosis.cause}`,
+          `  - Evidence: ${oneLine(diagnosis.evidence)}`,
+          `  - Fix: ${oneLine(diagnosis.fix)}`,
+        ]),
+  ];
+}
+
+/** FR-AUTO-049: the tasks waiting for the user, first in the report. */
+function needsYouSection(state: RunState): string[] {
+  const waiting = state.tasks.filter((run) => run.status === "needs-you");
+  if (waiting.length === 0) return [];
+  const logs = `${AUTO_FOLDER}/${state.runId}/${RUN_LOGS_FOLDER}/`;
+  return [
+    "## Needs you",
+    "",
+    `${waiting.length} ${waiting.length === 1 ? "task needs" : "tasks need"} your answer before it can go on.`,
+    ...waiting.flatMap((run) => {
+      const dependents = state.tasks.filter((item) => item.waitingFor === run.taskId);
+      return [
+        "",
+        `### #${run.taskId} ${run.title}`,
+        "",
+        `- Question: ${oneLine(run.question ?? "")}`,
+        `- Attempts: ${run.attempts.length}`,
+        `- Latest task branch: ${run.branch === null ? "none" : `\`${run.branch}\``}`,
+        `- Logs: \`${logs}\``,
+        `- Waiting for it: ${dependents.length === 0 ? "none" : dependents.map((item) => `#${item.taskId} ${item.title}`).join(", ")}`,
+        "",
+        "Diagnoses:",
+        "",
+        ...run.attempts.flatMap(diagnosisLines),
+      ];
+    }),
+    "",
+  ];
+}
+
+/** FR-AUTO-047, FR-AUTO-048: every failed attempt, and the tool settings luseen itself got wrong. */
+function attemptsSection(state: RunState): string[] {
+  const tried = state.tasks.filter((run) => run.attempts.length > 0 && run.status !== "needs-you");
+  const luseenProblems = state.tasks.flatMap((run) =>
+    run.attempts
+      .filter((attempt) => attempt.diagnosis?.cause === "permissions" && attempt.diagnosis.isCausedByLuseen)
+      .map((attempt) => ({ run, attempt })),
+  );
+  return [
+    ...(tried.length === 0
+      ? []
+      : [
+          "",
+          "## Failed attempts",
+          ...tried.flatMap((run) => [
+            "",
+            `### #${run.taskId} ${run.title}`,
+            "",
+            ...run.attempts.flatMap(diagnosisLines),
+          ]),
+        ]),
+    ...(luseenProblems.length === 0
+      ? []
+      : [
+          "",
+          "## luseen problems",
+          "",
+          "luseen's own tool settings denied what these attempts needed. Report it to luseen's maintainers:",
+          "",
+          ...luseenProblems.map(
+            ({ run, attempt }) =>
+              `- #${run.taskId} attempt ${attempt.number}: ${oneLine(attempt.diagnosis?.evidence ?? "")}${attempt.permissionDenials.length === 0 ? "" : ` (denied: ${attempt.permissionDenials.map(oneLine).join("; ")})`}`,
+          ),
+        ]),
+  ];
+}
+
+function resultText(run: TaskRun): string {
+  if (run.addedForTask === null) return run.status;
+  return `${run.status}, added by the PM for #${run.addedForTask}`;
 }
 
 /** FR-AUTO-028 */
@@ -365,6 +989,7 @@ export function renderReport(state: RunState): string {
   const lines = [
     `# Automated run ${state.runId}`,
     "",
+    ...needsYouSection(state),
     `- Roadmap: #${state.roadmapId} ${state.roadmapTitle}`,
     `- Run branch: \`${state.runBranch}\``,
     `- Outcome: ${state.outcome ?? "running"}`,
@@ -376,12 +1001,14 @@ export function renderReport(state: RunState): string {
     "",
     "## Tasks",
     "",
-    "| Task | Result | Branch | Rounds | Reason |",
-    "|---|---|---|---|---|",
+    "| Task | Result | Attempts | Branch | Rounds | Reason |",
+    "|---|---|---|---|---|---|",
     ...state.tasks.map(
       (run) =>
-        `| #${run.taskId} ${run.title.replaceAll("|", "\\|")} | ${run.status} | ${run.branch === null ? "" : `\`${run.branch}\``} | ${roundsText(run.rounds)} | ${(run.reason ?? "").replaceAll("|", "\\|").replaceAll("\n", " ")} |`,
+        `| #${run.taskId} ${run.title.replaceAll("|", "\\|")} | ${resultText(run)} | ${run.attempt} | ${run.branch === null ? "" : `\`${run.branch}\``} | ${roundsText(run.rounds)} | ${oneLine(run.reason ?? "").replaceAll("|", "\\|")} |`,
     ),
+    ...attemptsSection(state),
+    ...earlierRunsSection(state),
   ];
   if (state.skippedInProgress.length > 0) {
     lines.push("", "## Left alone because they were in progress", "");
@@ -406,9 +1033,10 @@ export function renderReport(state: RunState): string {
 /** FR-AUTO-029 */
 export function notificationText(state: RunState): { readonly title: string; readonly message: string } {
   const count = (status: TaskRunStatus): number => state.tasks.filter((run) => run.status === status).length;
+  const needsYou = count("needs-you");
   return {
     title: `luseen: ${state.roadmapTitle}`,
-    message: `Run ${state.outcome ?? "ended"}: ${count("done")} done, ${count("blocked") + count("skipped")} blocked.`,
+    message: `Run ${state.outcome ?? "ended"}: ${count("done")} done, ${count("blocked") + count("skipped")} blocked${needsYou === 0 ? "" : `, ${needsYou} ${needsYou === 1 ? "task needs" : "tasks need"} you`}.`,
   };
 }
 
@@ -419,6 +1047,8 @@ export function renderPlan(input: {
   inProgress: readonly Task[];
   runBranch: string;
   developers: number;
+  earlierRuns?: readonly EarlierRun[];
+  maxAttempts?: number;
 }): string {
   const needs = (task: Task): string =>
     task.dependsOn.length === 0 ? "" : ` (after ${task.dependsOn.map((id) => `#${id}`).join(", ")})`;
@@ -426,6 +1056,16 @@ export function renderPlan(input: {
     `Roadmap #${input.roadmap.id}: ${input.roadmap.title}`,
     `Run branch: ${input.runBranch}`,
     `Developers: ${input.developers}`,
+    ...(input.maxAttempts === undefined ? [] : [`Attempts per task: ${input.maxAttempts}`]),
+    ...((input.earlierRuns ?? []).length === 0
+      ? []
+      : [
+          "",
+          "Brings in the work of earlier runs first:",
+          ...(input.earlierRuns ?? []).map(
+            (run) => `  ${run.branch} (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")})`,
+          ),
+        ]),
     "",
     "Tasks in run order:",
     ...input.runnable.map((task) => `  #${task.id} ${task.title}${needs(task)}`),

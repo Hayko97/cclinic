@@ -1,9 +1,15 @@
 /** Values for the MCP server and the change workflow it runs (spec: mcp-server). */
-import { LEGACY_NAME, PRODUCT_NAME, TOOL_FOLDER_NAME } from "./paths.js";
+import { LEGACY_NAME, PRODUCT_NAME, REVIEWS_FOLDER, TASKS_DB_FILES, TOOL_FOLDER_NAME } from "./paths.js";
 
 export const WORKFLOW_FOLDER = `${TOOL_FOLDER_NAME}/workflow`;
 export const WORKFLOW_STATE_VERSION = 1;
 export const WORKFLOW_PREVIEW_LOG_PREFIX = "preview-";
+/** FR-MCP-050: luseen's own files, which don't count as a change's uncommitted work (automated-mode FR-AUTO-045). */
+export const UNCOMMITTED_WORK_EXCLUDED_PATHS: readonly string[] = [
+  WORKFLOW_FOLDER,
+  ...TASKS_DB_FILES.map((file) => `${TOOL_FOLDER_NAME}/${file}`),
+  REVIEWS_FOLDER,
+];
 
 /** FR-MCP-020, FR-MCP-022: QA runs and code reviews per change, before it stops. */
 export const WORKFLOW_LIMITS = { qaRuns: 3, codeReviews: 3 } as const;

@@ -1,7 +1,9 @@
 /** Answers each request to the local GUI: access first, then the route (spec: gui). */
 import { GUI_MAX_UPLOAD_BODY_BYTES, HTTP_STATUS } from "../core/constants/gui.js";
-import { UsageError } from "../core/errors.js";
+import { UncommittedProjectError, UsageError } from "../core/errors.js";
+import { describeProjectCommit, type ProjectCommit } from "../core/project-commit.js";
 import {
+  blockingCommit,
   checkAccess,
   jobRequestSchema,
   matchRoute,
@@ -14,6 +16,7 @@ import {
   planRequestSchema,
   planUploadCheckSchema,
   planUploadSchema,
+  runAnswerRequestSchema,
   SECURITY_HEADERS,
   tokenCookie,
   type GuiRequest,
@@ -54,6 +57,8 @@ export interface GuiProject {
   readonly newProject: () => Promise<{ readonly planId: string; readonly phase: string } | null>;
   /** FR-GUI-089: the design system's style guide, or undefined when there's none. */
   readonly readStyleGuide: () => Promise<string | undefined>;
+  /** FR-GUI-091: commits the project as `luseen auto --commit` does, with no Claude usage. */
+  readonly commitProject: () => Promise<ProjectCommit>;
 }
 
 export interface GuiPorts {
@@ -70,6 +75,8 @@ export interface GuiPorts {
   readonly planner: Planner;
   /** FR-GUI-032: a run's report and logs, or undefined when there's no such run. */
   readonly readRunFiles: (runId: string) => Promise<RunFiles | undefined>;
+  /** FR-GUI-092: saves the answer to a task's question in a run, refused when the task isn't asking. */
+  readonly saveRunAnswer: (runId: string, taskId: number, answer: string) => Promise<void>;
 }
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -191,6 +198,8 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
             environmentBudgetUsd: ENVIRONMENT_MAX_BUDGET_USD,
             // FR-GUI-027: Run with AI's developers default.
             autoDevelopers: AUTO_LIMITS.developers.default,
+            // FR-AUTO-056: Run with AI's attempts per task default.
+            autoAttempts: AUTO_LIMITS.attempts.default,
             providers: PROVIDER_CHOICES,
           },
         });
@@ -216,6 +225,9 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
             return json(HTTP_STATUS.ok, { plan: await askAuto(ports.jobs, parsed.data.options) });
           return json(HTTP_STATUS.created, { job: ports.jobs.start(parsed.data) });
         } catch (error) {
+          // FR-GUI-028: a refusal that committing the project fixes says so, so the dialog can offer it.
+          if (error instanceof UncommittedProjectError)
+            return json(HTTP_STATUS.conflict, { error: error.message, fix: error.fix });
           if (error instanceof UsageError) return json(HTTP_STATUS.conflict, { error: error.message });
           throw error;
         }
@@ -302,8 +314,28 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
           throw error;
         }
       }
+      case "run-answer": {
+        const parsed = runAnswerRequestSchema.safeParse(await request.readBody());
+        if (!parsed.success) return json(HTTP_STATUS.badRequest, { error: firstMessage(parsed.error.issues) });
+        const { answer } = parsed.data;
+        return refusedAsConflict(async () => {
+          await ports.saveRunAnswer(route.runId, route.taskId, answer);
+          return { status: HTTP_STATUS.ok, data: { message: `Sent your answer to task #${route.taskId}.` } };
+        });
+      }
       case "stop-run":
         return stopRun(ports);
+      case "commit-project": {
+        const blocker = blockingCommit(ports.jobs.list());
+        if (blocker !== undefined)
+          return json(HTTP_STATUS.conflict, {
+            error: `Can't commit the project while ${blocker.command} (${blocker.id}) is running.`,
+          });
+        return refusedAsConflict(async () => {
+          const commit = await ports.project.commitProject();
+          return { status: HTTP_STATUS.ok, data: { commit, message: describeProjectCommit(commit) } };
+        });
+      }
       case "plan":
         return json(HTTP_STATUS.ok, { plan: await ports.planner.view() });
       case "plan-events":

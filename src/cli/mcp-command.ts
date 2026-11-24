@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { listChangedFiles, readCurrentBranch } from "../adapters/git/git-repository.js";
+import { listChangedFiles, readCurrentBranch, readHeadCommit, readWorkSince } from "../adapters/git/git-repository.js";
 import { createMcpServer, type McpConnection } from "../adapters/mcp/mcp-server.js";
 import { startPreview } from "../adapters/preview/preview-runner.js";
 import { projectPaths } from "../adapters/storage/document-store.js";
@@ -16,7 +16,7 @@ import { approveProposal, cancelSession, releaseSessionHold } from "../applicati
 import { createNotSetUpTools, createWorkflowTools, type RunSummary } from "../application/workflow-tools.js";
 import { TOOL_FOLDER_NAME } from "../core/constants/paths.js";
 import { MCP_SERVER_NAME, SESSION_LINK_LOCK_WAIT_MS, SESSION_LINK_TIMEOUT_MS } from "../core/constants/workflow.js";
-import { ENVIRONMENT_FILE_PATH } from "../core/environment.js";
+import { ENVIRONMENT_FILE_PATH, ENVIRONMENT_MISSING_FOR_PREVIEW } from "../core/environment.js";
 import { UsageError } from "../core/errors.js";
 import { renderOverview } from "../core/tasks.js";
 import {
@@ -161,6 +161,8 @@ export async function createProjectServer(options: McpOptions, context: CommandC
     roadmapText: () => useTasks("read", (store) => renderOverview(readOverview(store))),
     askUser: (question) => connection.askUser(question),
     currentBranch: () => readCurrentBranch(target, git),
+    headCommit: () => readHeadCommit(target, git),
+    readWorkSince: (baseCommit) => readWorkSince(target, baseCommit, git),
     changedFiles: () => listChangedFiles(target, git),
     runHoldingTask: (taskId) => findRunHoldingTask(target, taskId),
     readRun: summarizeRun(target),
@@ -171,7 +173,7 @@ export async function createProjectServer(options: McpOptions, context: CommandC
         isRunning: false,
         detail:
           environment.kind === "missing"
-            ? `There's no ${ENVIRONMENT_FILE_PATH}. Set up the local environment with the local-env skill, then call preview_start again.`
+            ? ENVIRONMENT_MISSING_FOR_PREVIEW
             : `${ENVIRONMENT_FILE_PATH} isn't valid: ${environment.problems.join("; ")}`,
       };
     },

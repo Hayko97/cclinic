@@ -10,6 +10,7 @@ import {
   claudeEnvironment,
   findResult,
   isUsageLimitMessage,
+  permissionDenials,
   requireSuccessfulResult,
   resultMessage,
   runProcess,
@@ -49,6 +50,8 @@ export interface AgentResult {
   readonly structuredOutput: unknown;
   /** FR-AUTO-025: Claude reported during the call that a plan usage limit is reached, with when it resets. */
   readonly limitReached: { readonly resetsAt: string | null } | null;
+  /** FR-AUTO-023: the tool calls Claude Code denied, such as `Bash: rm tmp.txt`. */
+  readonly permissionDenials: readonly string[];
 }
 
 export function buildAgentArgs(
@@ -117,6 +120,7 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
       finalMessage: resultMessage(result),
       structuredOutput: result.structured_output ?? null,
       limitReached: limits !== undefined && isLimitReached(limits) ? { resetsAt: limits.resetsAt } : null,
+      permissionDenials: permissionDenials(result),
     };
   } catch (error) {
     if (!(error instanceof LlmError)) throw error;

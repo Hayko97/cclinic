@@ -86,7 +86,7 @@ export const autoStatusInputSchema = z.strictObject({
 
 const atSchema = z.string();
 const pendingSchema = z.strictObject({
-  kind: z.enum(["gate", "skip", "resume"]),
+  kind: z.enum(["gate", "skip", "resume", "end"]),
   gate: z.enum(ASKED_GATES as [AskedGate, ...AskedGate[]]).nullable(),
   step: z.enum(SKIPPABLE_STEPS).nullable(),
   reason: z.string().nullable(),
@@ -143,6 +143,8 @@ export const workflowStateSchema = z.strictObject({
       }),
     )
     .default([]),
+  /** FR-MCP-049: the commit HEAD pointed to when the change started. Older states have none. */
+  baseCommit: z.string().nullable().default(null),
   startedAt: atSchema,
   updatedAt: atSchema,
 });
@@ -168,6 +170,26 @@ export function stateKey(taskId: number | null, branch: string): string {
 
 export function isOpenChange(state: WorkflowState): boolean {
   return state.status === "open" || state.status === "stopped";
+}
+
+export function describeChange(state: WorkflowState): string {
+  const task = state.taskId === null ? "" : `task #${state.taskId}, `;
+  return `${state.key} (${task}spec "${state.spec}", at "${state.step}")`;
+}
+
+/** FR-MCP-052: names the change that is still open, and how to get past it. */
+export function stillOpenRefusal(state: WorkflowState): string {
+  const resume = state.status === "stopped" ? ", or answer no to workflow_resume" : "";
+  return `Change ${describeChange(state)} is still open. Finish it, or call workflow_begin again and answer yes to end it${resume}.`;
+}
+
+/** FR-MCP-051: whether to end the open change so a new one can start. */
+export function endQuestion(state: WorkflowState, uncommittedFiles: number): string {
+  const files =
+    uncommittedFiles === 0
+      ? ""
+      : ` ${uncommittedFiles} ${uncommittedFiles === 1 ? "file has" : "files have"} uncommitted changes, which stay as they are.`;
+  return `Change ${state.key} is still open (${state.step}, ${state.status}). End it and start the new one?${files}`;
 }
 
 /** The fields luseen reads from Claude Code's `PostToolUse` hook input (FR-MCP-045). Others are ignored. */
@@ -198,7 +220,12 @@ export function linkSession(
 /** FR-MCP-010: a feature or bug starts at the spec, a change with no new behaviour skips the spec gate. */
 export function beginChange(
   input: z.output<typeof beginInputSchema>,
-  context: { readonly key: string; readonly approverMode: Approver; readonly now: string },
+  context: {
+    readonly key: string;
+    readonly approverMode: Approver;
+    readonly now: string;
+    readonly baseCommit?: string | null;
+  },
 ): WorkflowState {
   const isBehaviourKept = input.changeType === "no-behaviour";
   return {
@@ -227,6 +254,7 @@ export function beginChange(
     pending: null,
     costUsd: 0,
     sessions: [],
+    baseCommit: context.baseCommit ?? null,
     startedAt: context.now,
     updatedAt: context.now,
   };
@@ -250,7 +278,7 @@ function isSkipped(state: WorkflowState, gate: Gate): boolean {
 
 function closedReason(state: WorkflowState): string | undefined {
   if (state.status === "stopped")
-    return `The change is stopped: ${state.reason ?? ""} Ask the user whether to continue with workflow_resume.`;
+    return `Change ${describeChange(state)} is stopped: ${state.reason ?? ""} Ask the user whether to continue with workflow_resume: yes continues it, no ends it.`;
   if (state.status === "blocked") return `The change is blocked: ${state.reason ?? ""}`;
   if (state.status === "done") return "The change is done. Start a new one with workflow_begin.";
   return undefined;
@@ -500,16 +528,31 @@ export function resumeChange(state: WorkflowState, now: string): Outcome {
   };
 }
 
+function endChange(state: WorkflowState, ending: { isCommitted: boolean; reason: string }, now: string) {
+  return touch({ ...state, status: "done", ...ending, pending: null }, now);
+}
+
 /** FR-MCP-043: the user chose not to continue, so the change ends, with nothing committed. */
 export function endStoppedChange(state: WorkflowState, now: string): Outcome {
   if (state.status !== "stopped") return { refusal: "Only a stopped change can be ended this way." };
   return {
-    state: touch(
-      { ...state, status: "done", isCommitted: false, reason: "The user chose not to continue.", pending: null },
-      now,
-    ),
+    state: endChange(state, { isCommitted: false, reason: "The user chose not to continue." }, now),
     message: "The user chose not to continue, so the change has ended with nothing committed. A new change can start.",
   };
+}
+
+/** FR-MCP-051: the user ended an open change to start another, with nothing committed. */
+export function endForNewChange(state: WorkflowState, now: string): WorkflowState {
+  return endChange(state, { isCommitted: false, reason: "The user ended it to start another change." }, now);
+}
+
+/** FR-MCP-050: the change's work was committed outside the workflow, as `commit`. */
+export function endCommittedChange(state: WorkflowState, commit: string, now: string): WorkflowState {
+  return endChange(
+    state,
+    { isCommitted: true, reason: `Its work was committed outside the workflow (${commit}).` },
+    now,
+  );
 }
 
 export function recordBlockReason(state: WorkflowState, taskId: number, reason: string, now: string): WorkflowState {

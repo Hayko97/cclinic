@@ -217,4 +217,52 @@ describe("session activity", () => {
     });
     expect(newestToolCall([result, "not json"])).toBeNull();
   });
+
+  it("Code review run 1: a step run again in the same round shows as that step, and the denied run failed", () => {
+    const view = runSteps(
+      [
+        session("spec-1", 60, 55),
+        session("qa-1", 55, 50),
+        session("qa-1-rerun-1", 50, 45, { sessionId: "r1" }),
+        session("review-1", 45, 40, { sessionId: "v1" }),
+      ],
+      { status: "running" },
+      true,
+    );
+    expect(view.rows.map((row) => `${row.step} ${row.round ?? "-"} ${row.status}`)).toEqual([
+      "spec 1 passed",
+      "qa 1 failed",
+      "qa 1 passed",
+      "review 1 passed",
+      "merge - not-started",
+    ]);
+  });
+
+  it("TC-GUI-147: each attempt's rounds stand apart; the diagnosis is a step, and the failed attempt's last step failed", () => {
+    const second = { attempt: 2 };
+    const view = runSteps(
+      [
+        session("spec-1", 60, 55),
+        session("qa-1", 55, 50),
+        session("diagnosis-1", 50, 48, { sessionId: "d1", role: "diagnosis" }),
+        session("diagnosis-2", 48, 46, { sessionId: "d2", role: "diagnosis" }),
+        session("spec-1", 40, 35, { ...second, sessionId: "s2" }),
+        session("qa-1", 35, null, { ...second, sessionId: "q2" }),
+      ],
+      {
+        status: "running",
+        attempts: [{ number: 1, failedStep: "qa" }],
+      },
+      true,
+    );
+    expect(view.rows.map((row) => `${row.attempt ?? "-"} ${row.step} ${row.round ?? "-"} ${row.status}`)).toEqual([
+      "1 spec 1 passed",
+      "1 qa 1 failed",
+      "1 diagnosis 1 failed",
+      "1 diagnosis 2 passed",
+      "2 spec 1 passed",
+      "2 qa 1 running",
+      "- merge - not-started",
+    ]);
+  });
 });

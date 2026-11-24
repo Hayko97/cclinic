@@ -14,6 +14,10 @@ import {
   checkPreview,
   checkSkip,
   CONFIRM_ANSWERS,
+  describeChange,
+  endCommittedChange,
+  endForNewChange,
+  endQuestion,
   enterStep,
   gateQuestion,
   isNotesAnswer,
@@ -31,6 +35,7 @@ import {
   skipInputSchema,
   skipStep,
   stateKey,
+  stillOpenRefusal,
   summarizeState,
   taskBlockInputSchema,
   taskIdInputSchema,
@@ -85,6 +90,12 @@ export interface RunSummary {
   }[];
 }
 
+/** What Git shows since a change started: HEAD's short hash when it's a later commit, and the files not committed. */
+export interface WorkSince {
+  readonly laterCommit: string | null;
+  readonly uncommittedFiles: number;
+}
+
 /** Everything the tools need from outside. */
 export interface WorkflowPorts {
   readonly approverMode: Approver;
@@ -100,6 +111,10 @@ export interface WorkflowPorts {
     readonly isNotesAsked: boolean;
   }): Promise<UserReply>;
   currentBranch(): Promise<string | undefined>;
+  /** FR-MCP-049: null outside a repository or before the first commit. */
+  headCommit(): Promise<string | null>;
+  /** FR-MCP-050, FR-MCP-051: undefined when Git fails. */
+  readWorkSince(baseCommit: string | null): Promise<WorkSince | undefined>;
   changedFiles(): Promise<readonly string[]>;
   runHoldingTask(taskId: number): Promise<string | undefined>;
   readRun(runId: string | undefined): Promise<RunSummary | undefined>;
@@ -130,16 +145,42 @@ function json(value: Record<string, unknown>): Reply {
   return { text: JSON.stringify({ status: "success", ...value }), isError: false };
 }
 
-function describe(state: WorkflowState): string {
-  const task = state.taskId === null ? "" : `task #${state.taskId}, `;
-  return `${state.key} (${task}spec "${state.spec}", at "${state.step}")`;
-}
-
 export function createWorkflowTools(ports: WorkflowPorts): {
   readonly tools: readonly WorkflowTool[];
   readonly resources: readonly WorkflowResource[];
 } {
   const findOpen = async (): Promise<WorkflowState | undefined> => (await ports.states.list()).find(isOpenChange);
+
+  /**
+   * FR-MCP-050: ends each open change whose work was committed outside the workflow, and returns the one still
+   * open, with how many files have uncommitted changes.
+   */
+  const settleOpen = async (): Promise<
+    { readonly state: WorkflowState; readonly uncommittedFiles: number } | undefined
+  > => {
+    const state = await findOpen();
+    if (state === undefined) return undefined;
+    const work = await ports.readWorkSince(state.baseCommit);
+    const commit = state.baseCommit !== null && work?.uncommittedFiles === 0 ? work.laterCommit : null;
+    if (commit === null) return { state, uncommittedFiles: work?.uncommittedFiles ?? 0 };
+    await ports.states.save(endCommittedChange(state, commit, ports.now()));
+    return settleOpen();
+  };
+
+  /** FR-MCP-051: asks the user whether to end the open change. True when it ended. */
+  const endForBegin = async (open: { readonly state: WorkflowState; readonly uncommittedFiles: number }) => {
+    const { state } = open;
+    if (ports.approverMode !== "user") return refused(stillOpenRefusal(state));
+    const isAgreed = await confirm(
+      state,
+      { kind: "end", gate: null, step: null, reason: null },
+      endQuestion(state, open.uncommittedFiles),
+    );
+    if (typeof isAgreed !== "boolean" && !isAgreed.isError) return isAgreed;
+    if (isAgreed !== true) return refused(stillOpenRefusal(state));
+    await ports.states.save(endForNewChange(state, ports.now()));
+    return true;
+  };
 
   const withOpen = async (run: (state: WorkflowState) => Promise<Reply>): Promise<Reply> => {
     const state = await findOpen();
@@ -251,9 +292,9 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       description: WORKFLOW_STATUS_DESCRIPTION,
       inputSchema: NO_INPUT,
       run: async () => {
-        const state = await findOpen();
+        const state = (await settleOpen())?.state;
         if (state === undefined) return ok("No change is open. Start one with workflow_begin.", { change: null });
-        return ok(`The open change is ${describe(state)}.`, { change: summarizeState(state) });
+        return ok(`The open change is ${describeChange(state)}.`, { change: summarizeState(state) });
       },
     },
     {
@@ -263,18 +304,25 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       inputSchema: beginInputSchema,
       run: async (input) => {
         const parsed = beginInputSchema.parse(input);
-        const open = await findOpen();
-        if (open !== undefined)
-          return refused(`Change ${describe(open)} is still open. Finish it before starting another.`);
         if (parsed.taskId !== undefined) {
           const taskId = parsed.taskId;
           if (ports.useTasks("read", (tasks) => tasks?.getTask(taskId)) === undefined)
             return refused(`Task ${taskId} doesn't exist.`);
         }
+        const open = await settleOpen();
+        if (open !== undefined) {
+          const ended = await endForBegin(open);
+          if (ended !== true) return ended;
+        }
         const key = stateKey(parsed.taskId ?? null, (await ports.currentBranch()) ?? NO_BRANCH);
-        const state = beginChange(parsed, { key, approverMode: ports.approverMode, now: ports.now() });
+        const state = beginChange(parsed, {
+          key,
+          approverMode: ports.approverMode,
+          now: ports.now(),
+          baseCommit: await ports.headCommit(),
+        });
         await ports.states.save(state);
-        return ok(`Started ${describe(state)}.`, { change: summarizeState(state) });
+        return ok(`Started ${describeChange(state)}.`, { change: summarizeState(state) });
       },
     },
     {

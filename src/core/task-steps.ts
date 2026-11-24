@@ -8,6 +8,8 @@ export interface StepRow {
   /** Such as `qa` or `spec-review`, the same in every round. */
   readonly step: string;
   readonly round: number | null;
+  /** FR-GUI-092: the attempt at the task the step was part of, in a run; null for a change's steps. */
+  readonly attempt: number | null;
   readonly status: StepStatus;
   readonly startedAt: string | null;
   readonly endedAt: string | null;
@@ -21,7 +23,10 @@ export interface StepsView {
 
 /** Steps whose rounds review the work before them, so a later round means this one sent it back. */
 const REVIEW_STEPS: ReadonlySet<string> = new Set(["spec-review", "qa", "review"]);
-const ROUND_NAME = /^(spec-review|spec|implement|qa|review)-(\d+)$/;
+/** Steps run again only when a reply wasn't valid, so a later round means this one failed (FR-AUTO-048, FR-AUTO-051). */
+const RERUN_STEPS: ReadonlySet<string> = new Set(["diagnosis", "missing-work"]);
+/** A step's round, such as `qa-2`, or a re-run of it, such as `qa-2-rerun-1` (FR-AUTO-023). */
+const ROUND_NAME = /^(spec-review|spec|implement|qa|review|diagnosis|missing-work)-(\d+)(?:-rerun-\d+)?$/;
 
 function parseStepName(name: string): { readonly step: string; readonly round: number | null } {
   const match = ROUND_NAME.exec(name);
@@ -29,25 +34,46 @@ function parseStepName(name: string): { readonly step: string; readonly round: n
 }
 
 /**
- * FR-GUI-056: one row per agent session of the task in a run, in the order they started, then the merge. A review
- * round with a later round of the same step sent the work back; the last session of a blocked task failed.
+ * FR-GUI-056, FR-GUI-092: one row per agent session of the task in a run, in the order they started, then the
+ * merge. Rounds are compared within their attempt: a review round with a later round of the same step sent the work
+ * back, and a diagnosis or PM round with a later one wasn't valid. The last work step of an attempt that failed
+ * before its merge, and the last session of a blocked task, failed.
  */
 export function runSteps(
   sessions: readonly AgentSession[],
-  task: { readonly status: TaskRunStatus },
+  task: {
+    readonly status: TaskRunStatus;
+    readonly attempts?: readonly { readonly number: number; readonly failedStep: string }[];
+  },
   isRunLive: boolean,
 ): StepsView {
   const own = [...sessions].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  const named = own.map((session) => ({ session, ...parseStepName(session.step) }));
-  const rows = named.map(({ session, step, round }, index): StepRow => {
+  const named = own.map((session) => ({ session, attempt: session.attempt ?? 1, ...parseStepName(session.step) }));
+  // An attempt that failed at its merge failed after its last step passed.
+  const failedAttempts = new Set(
+    (task.attempts ?? []).filter((attempt) => attempt.failedStep !== "merge").map((attempt) => attempt.number),
+  );
+  const lastWorkOf = new Map<number, number>();
+  named.forEach((item, index) => {
+    if (!RERUN_STEPS.has(item.step)) lastWorkOf.set(item.attempt, index);
+  });
+  const rows = named.map(({ session, step, round, attempt }, index): StepRow => {
     const isLast = index === named.length - 1;
-    const hasLaterRound = named.slice(index + 1).some((later) => later.step === step);
+    const later = named.slice(index + 1).filter((item) => item.step === step && item.attempt === attempt);
+    const hasLaterRound = later.length > 0;
+    // Run again in the same round, because its agent couldn't do the work (FR-AUTO-023, code review run 1).
+    const wasRerun = round !== null && later.some((item) => item.round === round);
+    const isAttemptFailure = failedAttempts.has(attempt) && lastWorkOf.get(attempt) === index;
     const status: StepStatus =
       session.endedAt === null
         ? isRunLive
           ? "running"
           : "failed"
-        : session.exitCode !== 0 || (isLast && task.status === "blocked")
+        : session.exitCode !== 0 ||
+            wasRerun ||
+            isAttemptFailure ||
+            (isLast && task.status === "blocked") ||
+            (RERUN_STEPS.has(step) && hasLaterRound)
           ? "failed"
           : REVIEW_STEPS.has(step) && hasLaterRound
             ? "sent-back"
@@ -55,6 +81,7 @@ export function runSteps(
     return {
       step,
       round,
+      attempt,
       status,
       startedAt: session.startedAt,
       endedAt: session.endedAt,
@@ -64,6 +91,7 @@ export function runSteps(
   const merge: StepRow = {
     step: "merge",
     round: null,
+    attempt: null,
     status: task.status === "done" ? "passed" : "not-started",
     startedAt: null,
     endedAt: null,
@@ -75,7 +103,7 @@ export function runSteps(
 const WORKFLOW_STEPS = STEPS.filter((step) => step !== "done");
 
 function row(step: string, status: StepStatus, round: number | null = null, endedAt: string | null = null): StepRow {
-  return { step, round, status, startedAt: null, endedAt, sessionId: null };
+  return { step, round, attempt: null, status, startedAt: null, endedAt, sessionId: null };
 }
 
 /**

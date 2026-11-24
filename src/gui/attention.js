@@ -23,7 +23,7 @@ function itemsOf(canvas) {
     .filter((task) => task.needsYou)
     .map((task) => ({
       title: `Task #${task.id}: ${task.title}`,
-      detail: task.change?.pendingQuestion ?? null,
+      detail: task.change?.pendingQuestion ?? task.run?.question ?? null,
       target: { kind: "task", id: task.id },
     }));
   for (const change of canvas.changes)

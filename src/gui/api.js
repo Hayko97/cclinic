@@ -6,7 +6,9 @@ export async function api(path, options = {}) {
     headers: options.body === undefined ? {} : { "content-type": "application/json" },
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status}).`);
+  // `fix` names what fixes a refusal, such as "commit" for a run of a project that isn't committed (FR-GUI-028).
+  if (!response.ok)
+    throw Object.assign(new Error(data.error ?? `Request failed (${response.status}).`), { fix: data.fix });
   return data;
 }
 
@@ -100,11 +102,12 @@ export const NOTICE_DURATION_MS = 6000;
 let noticeTimer;
 
 /**
- * FR-GUI-062: a notice in the page's polite live region, with an optional action such as a link to a job's output.
+ * FR-GUI-062: a notice in the page's polite live region, with optional actions such as a link to a job's output.
  * A success replaces the success shown before and closes itself; a failure stays, under any later notice, until
  * it's closed.
  */
 export function notify(text, isError = false, action = undefined) {
+  const actions = action === undefined ? [] : [action].flat();
   const notice = document.getElementById("notice");
   const item = element("div", { className: `notice-item${isError ? " error" : ""}` });
   const remove = () => {
@@ -114,9 +117,7 @@ export function notify(text, isError = false, action = undefined) {
   item.append(
     ...[
       element("span", { className: "notice-text" }, text),
-      action === undefined
-        ? null
-        : element("button", { type: "button", className: "link", onClick: action.run }, action.label),
+      ...actions.map((item) => element("button", { type: "button", className: "link", onClick: item.run }, item.label)),
       // The close button's mark is drawn by CSS, so the notice's text stays just the message.
       isError
         ? element("button", {
@@ -138,7 +139,15 @@ export function notify(text, isError = false, action = undefined) {
 
 export const STATUS_LABELS = { open: "Open", "in-progress": "In progress", done: "Done" };
 export const MODE_LABELS = { ai: "AI run", manual: "Manual" };
-export const ROLE_LABELS = { developer: "Developer", pm: "PM", qa: "QA", reviewer: "Reviewer", you: "You" };
+export const ROLE_LABELS = {
+  developer: "Developer",
+  devops: "DevOps",
+  pm: "PM",
+  qa: "QA",
+  reviewer: "Reviewer",
+  diagnosis: "Diagnosis",
+  you: "You",
+};
 
 const SECONDS_PER = { minute: 60, hour: 3600, day: 86_400 };
 

@@ -11,11 +11,13 @@ import {
   renderAgentsBlock,
   renderClaudeBlock,
   renderDesignerAgent,
+  renderDevopsAgent,
   renderPmAgent,
   renderSkill,
   type SkillSource,
 } from "../../core/agent-skills.js";
 import { CLAUDE_AGENTS_FOLDER, DESIGNER_AGENT_NAME } from "../../core/constants/design.js";
+import { DEVOPS_AGENT_NAME } from "../../core/constants/environment.js";
 import { PM_AGENT_NAME } from "../../core/constants/plugin.js";
 import { AGENTS_FILE, CLAUDE_FILE, LEGACY_NAME, SKILL_FILE, SKILL_FOLDERS } from "../../core/constants/paths.js";
 import { CLAUDE_SETTINGS_FILE, CODEX_MCP_CONFIG, MCP_CONFIG_FILE } from "../../core/constants/workflow.js";
@@ -168,10 +170,11 @@ export async function installSkills(options: InstallOptions): Promise<readonly S
       entries.push({ path: relative, status });
     }
   }
-  // FR-PLAN-052: the PM and the designer, as Claude Code agents of the project.
+  // FR-PLAN-052, FR-ENV-036: the PM, the designer and devops, as Claude Code agents of the project.
   const agents = [
     [`${CLAUDE_AGENTS_FOLDER}/${PM_AGENT_NAME}.md`, renderPmAgent(docsPath, sha256)],
     [`${CLAUDE_AGENTS_FOLDER}/${DESIGNER_AGENT_NAME}.md`, renderDesignerAgent(docsPath, sha256)],
+    [`${CLAUDE_AGENTS_FOLDER}/${DEVOPS_AGENT_NAME}.md`, renderDevopsAgent(docsPath, sha256)],
   ] as const;
   for (const [relative, content] of agents)
     if (skillSource === "project" && isIncluded(relative))

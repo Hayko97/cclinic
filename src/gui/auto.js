@@ -1,4 +1,5 @@
 // Run with AI on a roadmap (FR-GUI-027, FR-GUI-028) and Stop (FR-GUI-031): the plan first, then the run as a job.
+// A project that isn't committed is offered Commit the project first (FR-GUI-091).
 import { api, confirmAction, element, JOBS_CHANGED, notify } from "./api.js";
 import { ensureModels, numberOrText } from "./setup.js";
 
@@ -6,7 +7,7 @@ import { ensureModels, numberOrText } from "./setup.js";
  * `previewed` is the options the shown plan was made from, so the run starts with exactly those. `asking` is the
  * plan request in flight; a change to the form drops it, so an older plan is never shown for newer options.
  */
-const state = { roadmap: undefined, previewed: undefined, asking: undefined };
+const state = { roadmap: undefined, previewed: undefined, asking: undefined, hasCommitted: false };
 
 const byId = (id) => document.getElementById(id);
 
@@ -20,6 +21,7 @@ function options() {
     model: chosen("model"),
     effort: chosen("effort"),
     timeoutMinutes: numberOrText(value("timeoutMinutes")),
+    maxAttempts: numberOrText(value("maxAttempts")),
   };
 }
 
@@ -44,15 +46,31 @@ function showError(message) {
 }
 
 /**
+ * FR-GUI-028: the reason the run can't start, with Commit the project when committing fixes it. Once the project was
+ * committed in this dialog and the same kind of refusal comes back, committing can't fix it, so it says so instead
+ * of offering the button again, as the CLI does (QA run 1, DEF-3).
+ */
+function showRefusal(error) {
+  const isFixedByCommit = error.fix === "commit";
+  showError(
+    isFixedByCommit && state.hasCommitted ? `${error.message} Committing the project didn't fix it.` : error.message,
+  );
+  byId("auto-commit").hidden = !isFixedByCommit || state.hasCommitted;
+}
+
+/**
  * FR-GUI-027: opens the form with this roadmap chosen. The defaults come from the CLI, through the server. With
  * `settings`, it continues a stopped run with the settings that run used (FR-GUI-084).
  */
 export async function openAutoDialog(roadmap, settings = undefined) {
   state.roadmap = roadmap;
+  state.hasCommitted = false;
   const form = byId("auto-form");
   form.reset();
   clearPlan();
   showError("");
+  byId("auto-commit").hidden = true;
+  byId("auto-committed").hidden = true;
   byId("auto-title").textContent = settings === undefined ? "Run with AI" : "Continue the run";
   byId("auto-roadmap").textContent = `Roadmap #${roadmap.id}: ${roadmap.title}`;
   byId("auto-dialog").showModal();
@@ -60,6 +78,7 @@ export async function openAutoDialog(roadmap, settings = undefined) {
     const [{ defaults }] = await Promise.all([api("/api/setup"), ensureModels()]);
     form.elements.namedItem("developers").placeholder = `Default: ${defaults.autoDevelopers}`;
     form.elements.namedItem("timeoutMinutes").placeholder = `Default: ${defaults.limits.timeoutMinutes}`;
+    form.elements.namedItem("maxAttempts").placeholder = `Default: ${defaults.autoAttempts}`;
     if (settings !== undefined) {
       // Set once the choices are loaded, so the model and reasoning menus hold them.
       form.elements.namedItem("developers").value = String(settings.developers);
@@ -67,6 +86,8 @@ export async function openAutoDialog(roadmap, settings = undefined) {
       choose(form.elements.namedItem("effort"), settings.effort);
       if (settings.timeoutMinutes !== undefined)
         form.elements.namedItem("timeoutMinutes").value = String(settings.timeoutMinutes);
+      if (settings.maxAttempts !== undefined)
+        form.elements.namedItem("maxAttempts").value = String(settings.maxAttempts);
     }
   } catch (error) {
     showError(error.message);
@@ -78,6 +99,7 @@ async function showPlan() {
   const asked = options();
   state.asking = asked;
   showError("");
+  byId("auto-commit").hidden = true;
   byId("auto-show-plan").disabled = true;
   try {
     const { plan } = await api("/api/jobs", {
@@ -94,10 +116,34 @@ async function showPlan() {
     byId("auto-start").hidden = false;
     byId("auto-start").focus();
   } catch (error) {
-    if (state.asking === asked) showError(error.message);
+    if (state.asking === asked) showRefusal(error);
   } finally {
     byId("auto-show-plan").disabled = false;
   }
+}
+
+/**
+ * FR-GUI-091: commits the project through the GUI's server, says what was committed and kept out of Git, then asks
+ * for the plan again. When Git refuses, its reason shows and the button stays.
+ */
+async function commitProject() {
+  const button = byId("auto-commit");
+  button.disabled = true;
+  showError("");
+  try {
+    const { message } = await api("/api/project/commit", { method: "POST" });
+    state.hasCommitted = true;
+    button.hidden = true;
+    const committed = byId("auto-committed");
+    committed.textContent = message;
+    committed.hidden = false;
+  } catch (error) {
+    showError(error.message);
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  await showPlan();
 }
 
 async function startRun() {
@@ -146,6 +192,7 @@ export function startAuto() {
   form.addEventListener("input", clearPlan);
   form.addEventListener("change", clearPlan);
   byId("auto-start").addEventListener("click", () => void startRun());
+  byId("auto-commit").addEventListener("click", () => void commitProject());
   byId("auto-cancel").addEventListener("click", () => byId("auto-dialog").close());
 }
 

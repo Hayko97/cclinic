@@ -1,13 +1,16 @@
 /** `luseen auto` in-process, on real Git repositories, with a scripted fake `claude`. */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { confirm, select } from "@inquirer/prompts";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyUser } from "../../src/adapters/notify/desktop-notifier.js";
+import { saveRunAnswer, takeEarlierAnswers, takeRunAnswer } from "../../src/adapters/storage/run-store.js";
 import { openTaskStore, tasksDatabaseFile, type TaskStore } from "../../src/adapters/storage/task-store.js";
 import { runAutoCommand, type AutoOptions } from "../../src/cli/auto-command.js";
 import { runClean } from "../../src/cli/other-commands.js";
+import { addTasksCommand } from "../../src/cli/tasks-command.js";
 import { agentSessionSchema, type RunState } from "../../src/core/automation.js";
 import { AUTO_REQUIRED_SKILLS } from "../../src/core/constants/agents.js";
 import { exitCodeFor, UsageError } from "../../src/core/errors.js";
@@ -78,6 +81,27 @@ function roadmap(root: string, ...tasks: ReturnType<typeof planned>[]) {
     roadmap: { title: "Launch", goal: "Ship" },
     milestones: [{ title: "M1", goal: "Start", tasks }],
   });
+}
+
+/** FR-AUTO-053: an earlier run's branch with one task merged into it, made from main. */
+function earlierRun(root: string, runId: string, taskId: number, files: Record<string, string>, base = "main"): string {
+  const runBranch = `luseen/auto/${runId}/run`;
+  git(root, "branch", runBranch, base);
+  git(root, "checkout", "-q", "-b", `luseen/auto/${runId}/task-${taskId}`, runBranch);
+  writeProject(root, files);
+  // Only the task's files: the task database stays untracked, as luseen keeps it.
+  git(root, "add", "--", ...Object.keys(files));
+  git(root, "commit", "-q", "-m", `#${taskId} Task`);
+  git(root, "checkout", "-q", runBranch);
+  git(root, "merge", "-q", "--no-ff", "-m", `Merge task #${taskId}: Task`, `luseen/auto/${runId}/task-${taskId}`);
+  git(root, "checkout", "-q", "main");
+  return runBranch;
+}
+
+function markDone(root: string, ...ids: number[]) {
+  const store = openStore(root);
+  for (const id of ids) store.setStatus(id, "done");
+  store.close();
 }
 
 /** Agents that approve everything. Each task's developer writes its own files. */
@@ -245,7 +269,7 @@ describe("luseen auto on a real repository", () => {
     expect(harness.calls()[0]?.prompt).toContain("Task #2:");
   });
 
-  it("TC-AUTO-019: a merge conflict blocks one task and leaves the run branch clean", async () => {
+  it("TC-AUTO-019: a merge conflict fails the attempt and leaves the run branch clean", async () => {
     const root = repository();
     roadmap(root, planned("a"), planned("b"));
     const rules = happyRules(
@@ -256,12 +280,13 @@ describe("luseen auto on a real repository", () => {
         write: { "src/shared.txt": `from ${id}\n` },
       })),
     );
-    expect(await auto(root, agentHarness({ rules }))).toBe(1);
+    expect(await auto(root, agentHarness({ rules }), { maxAttempts: 1 })).toBe(1);
     const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as {
       tasks: { status: string; reason: string | null }[];
     };
-    expect(state.tasks.map((item) => item.status).sort()).toEqual(["blocked", "done"]);
-    expect(state.tasks.find((item) => item.status === "blocked")?.reason).toContain("src/shared.txt");
+    // No diagnosis rule answers, so the conflicting task ends up asking the user (FR-AUTO-048).
+    expect(state.tasks.map((item) => item.status).sort()).toEqual(["done", "needs-you"]);
+    expect(state.tasks.find((item) => item.status === "needs-you")?.reason).toContain("src/shared.txt");
     const runBranch = `luseen/auto/${path.basename(runFolderOf(root))}/run`;
     expect(git(root, "show", `${runBranch}:src/shared.txt`)).not.toContain("<<<<<<<");
   });
@@ -290,7 +315,7 @@ describe("luseen auto on a real repository", () => {
     expect(git(root, "rev-parse", blocked)).toBe(oldTip);
   });
 
-  it("TC-AUTO-022: developers and QA can write and build in their worktree; the PM only reads; none can use Git", async () => {
+  it("TC-AUTO-022: developers and QA can run any command in their worktree; the PM only reads; none can change Git", async () => {
     const root = repository();
     roadmap(root, planned("a"));
     const harness = agentHarness({ rules: happyRules([1]) });
@@ -302,15 +327,356 @@ describe("luseen auto on a real repository", () => {
       const tools = between(call.args, "--tools", "--allowedTools");
       const allowed = between(call.args, "--allowedTools", "--disallowedTools");
       const denied = between(call.args, "--disallowedTools", "--permission-mode");
-      expect(denied).toEqual(expect.arrayContaining(["Bash(git *)", "Bash(sudo *)", "Read(**/.env)"]));
+      expect(denied).toEqual(expect.arrayContaining(["Bash(git commit *)", "Bash(sudo *)", "Read(**/.env)"]));
+      expect(denied).not.toContain("Bash(git *)");
       if (isPm) {
         expect(tools).toEqual(["Read", "Glob", "Grep"]);
       } else {
         expect(tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
-        expect(allowed).toEqual(expect.arrayContaining(["Write(./**)", "Edit(./**)", "Bash(npm *)"]));
+        expect(allowed).toEqual(expect.arrayContaining(["Write(./**)", "Edit(./**)", "Bash"]));
       }
       expect(call.args).toContain("--safe-mode");
     }
+  });
+
+  it("TC-AUTO-076: QA can chain, prefix and pipe commands, remove files and read Git, but can't commit or read .env", async () => {
+    const root = repository({
+      "package.json": '{ "name": "app" }\n',
+      "tmp.txt": "scratch\n",
+      ".env.example": "API_URL=\n",
+      ".env.sample": "API_URL=\n",
+    });
+    roadmap(root, planned("a"));
+    // QA run 5: ordinary commands that name no secret file, and read-only Git, stay allowed.
+    const ordinary = [
+      "grep -rn credentials . || true",
+      "cat .env.sample",
+      "git status --short",
+      "git log --oneline -1",
+      "git show --stat HEAD",
+      // Code review run 2: a property named like a secret file isn't one.
+      "grep -rn process.env . || true",
+      'grep -rn "process.env" . || true',
+      "echo '{}' | jq '.key' || true",
+      // TC-AUTO-094: listing branches is read-only.
+      "git branch -a",
+      "git branch --show-current",
+    ];
+    const commands = [
+      "cat package.json; SITE_URL=x npm run build 2>&1 | tail -5",
+      "rm tmp.txt",
+      "git diff HEAD --stat",
+      // QA run 1 (DEF-1): a template isn't a secret, and a secret file is denied by any path.
+      "cat .env.example",
+      ...ordinary,
+      "git commit -m x",
+      "git branch -D main",
+      "git update-ref refs/heads/main HEAD",
+      "git --git-dir=../../.git commit -m x",
+      "git pull",
+      "cat .env",
+      "cat ./.env",
+      "cat src/../.env.local",
+      'cat ".env"',
+      "cat '.env.production'",
+      "cat .env>copy.txt",
+      // QA run 4 (DEF-3, DEF-4): other .env files, secret files and Git's short global options.
+      "cat .env.dev",
+      "cat certs/server.pem",
+      "cat ~/.ssh/id_rsa",
+      "git -P commit -m x",
+      "git bisect start",
+    ];
+    const qa: FakeClaudeRule = {
+      match: "QA agent",
+      times: 1,
+      commands,
+      output: { result: "pass", failures: [], summary: "" },
+    };
+    const harness = agentHarness({ rules: happyRules([1], [qa]) });
+    writeFileSync(path.join(harness.bin, "npm"), "#!/bin/sh\necho built\n");
+    chmodSync(path.join(harness.bin, "npm"), 0o755);
+    expect(await auto(root, harness)).toBe(0);
+    const ran = readFileSync(`${harness.recordFile}.commands.jsonl`, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { command: string; code: number; stdout: string });
+    expect(ran.map((item) => item.command)).toEqual(commands.slice(0, 4 + ordinary.length));
+    expect(ran.every((item) => item.code === 0)).toBe(true);
+    expect(ran[0]?.stdout).toContain("built");
+    const log = readFileSync(path.join(runFolderOf(root), "logs", "task-1-qa-1.txt"), "utf8");
+    expect(log).toContain("Bash: git commit -m x");
+    expect(log).toContain("Bash: git branch -D main");
+    expect(log).toContain("Bash: cat .env");
+    expect(log).toContain("Bash: git update-ref refs/heads/main HEAD");
+    expect(log).toContain("Bash: git --git-dir=../../.git commit -m x");
+    expect(log).toContain("Bash: git pull");
+    expect(log).toContain("Bash: cat ./.env");
+    expect(log).toContain("Bash: cat src/../.env.local");
+    expect(log).toContain('Bash: cat ".env"');
+    expect(log).toContain("Bash: cat '.env.production'");
+    expect(log).toContain("Bash: cat .env>copy.txt");
+    for (const command of commands.slice(-5)) expect(log).toContain(`Bash: ${command}`);
+    expect(log).not.toContain("Bash: cat .env.example");
+    expect(log).not.toContain("Bash: rm tmp.txt");
+    for (const command of ordinary) expect(log).not.toContain(`Bash: ${command}`);
+    // A denial means QA couldn't do its work, so it ran again without counting a round (FR-AUTO-023).
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.tasks[0]?.rounds.qaRuns).toBe(1);
+  });
+
+  it("TC-AUTO-077: a failed attempt is kept as WIP, diagnosed read-only, and the next attempt starts with the fix", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    const store = openStore(root);
+    store.setStatus(2, "done");
+    store.close();
+    const fix = "start Postgres with docker compose up -d db";
+    const rules = happyRules(
+      [1],
+      [
+        {
+          match: "QA agent",
+          times: 3,
+          output: { result: "fail", failures: [], summary: "connection refused on 5432" },
+        },
+        {
+          match: "diagnosis agent",
+          times: 1,
+          output: {
+            cause: "environment",
+            evidence: "connection refused on 5432",
+            fix,
+            question: "",
+            isCausedByLuseen: false,
+          },
+        },
+        // Postgres is already set up by task 2, which is done.
+        {
+          match: "who does the work",
+          times: 1,
+          output: { existingTaskId: 2, title: "", description: "", spec: null, role: "devops" },
+        },
+      ],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness)).toBe(0);
+    const diagnosis = harness.calls().find((call) => call.prompt.startsWith("You are luseen's diagnosis agent"));
+    const between = (args: readonly string[], from: string, to: string) =>
+      args.slice(args.indexOf(from) + 1, args.indexOf(to));
+    expect(between(diagnosis?.args ?? [], "--tools", "--allowedTools")).toEqual(["Read", "Glob", "Grep"]);
+    expect(diagnosis?.prompt).toContain("connection refused on 5432");
+    const retried = harness.calls().find((call) => call.cwd.endsWith("task-1-attempt-2"));
+    expect(retried?.prompt.indexOf(fix)).toBeLessThan(retried?.prompt.indexOf("## Stage: spec") ?? 0);
+    const folder = runFolderOf(root);
+    const runId = path.basename(folder);
+    expect(git(root, "log", "-1", "--format=%s", `luseen/auto/${runId}/task-1`)).toContain("WIP");
+    const state = JSON.parse(readFileSync(path.join(folder, "run.json"), "utf8")) as RunState;
+    expect(state.tasks[0]).toMatchObject({
+      status: "done",
+      attempt: 2,
+      branch: `luseen/auto/${runId}/task-1-attempt-2`,
+    });
+    expect(state.tasks[0]?.attempts[0]?.diagnosis).toMatchObject({ cause: "environment", fix });
+    expect(readFileSync(path.join(folder, "logs", "task-1-diagnosis-1.txt"), "utf8")).toContain(fix);
+    expect(readFileSync(path.join(folder, "report.md"), "utf8")).toContain(fix);
+    const after = openStore(root);
+    expect(after.getTask(1)?.dependsOn).toContain(2);
+    after.close();
+  });
+
+  it("TC-AUTO-084, TC-PLAN-098: the PM adds a DevOps task to the milestone, done first, and the task goes on from it", async () => {
+    const root = repository();
+    roadmap(root, planned("a"));
+    const rules = happyRules(
+      [1],
+      [
+        {
+          match: "QA agent.*Task #1:",
+          times: 3,
+          output: { result: "fail", failures: [], summary: "connection refused on 5432" },
+        },
+        {
+          match: "diagnosis agent",
+          times: 1,
+          output: {
+            cause: "environment",
+            evidence: "connection refused on 5432",
+            fix: "use the Postgres service",
+            question: "",
+            isCausedByLuseen: false,
+          },
+        },
+        {
+          match: "who does the work",
+          times: 1,
+          output: {
+            existingTaskId: null,
+            title: "Run Postgres for development and tests",
+            description: "Postgres runs in Docker Compose. Accepted when the tests connect to it.",
+            spec: null,
+            role: "devops",
+          },
+        },
+        {
+          match: "DevOps agent.*Task #2:.*## Stage: spec",
+          times: 0,
+          write: { ".luseen/sdd/specs/t2.md": "# t2\n" },
+        },
+        {
+          match: "DevOps agent.*Task #2:.*## Stage: implement",
+          times: 0,
+          // Code review run 1: a .env the DevOps agent writes must never reach a branch or a diff.
+          write: { "docker-compose.yml": "services:\n  db:\n    image: postgres\n", ".env": "DB_PASSWORD=secret\n" },
+        },
+      ],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness)).toBe(0);
+    const runId = path.basename(runFolderOf(root));
+    const store = openStore(root);
+    expect(store.getTask(2)).toMatchObject({
+      title: "Run Postgres for development and tests",
+      milestoneId: 1,
+      status: "done",
+      addedBy: "auto-run",
+      addedInRun: runId,
+      addedForTask: 1,
+      role: "devops",
+    });
+    expect(store.getTask(1)).toMatchObject({ status: "done", dependsOn: [2] });
+    store.close();
+    const devops = harness
+      .calls()
+      .filter((call) => /Task #2:/.test(call.prompt) && call.prompt.startsWith("You are the DevOps agent."));
+    expect(devops.length).toBeGreaterThan(0);
+    expect(devops[0]?.prompt).toContain("local environment");
+    expect(git(root, "show", `luseen/auto/${runId}/task-1-attempt-2:docker-compose.yml`)).toContain("postgres");
+    for (const branch of [`luseen/auto/${runId}/task-2`, `luseen/auto/${runId}/run`])
+      expect(git(root, "ls-tree", "-r", "--name-only", branch).split("\n"), branch).not.toContain(".env");
+    expect(harness.calls().some((call) => call.prompt.includes("DB_PASSWORD"))).toBe(false);
+
+    // TC-PLAN-098: the added task is in the roadmap's milestone, marked as added by the run's PM.
+    const tasksHarness = agentHarness();
+    const program = new Command().exitOverride().enablePositionalOptions();
+    addTasksCommand(program, tasksHarness.context);
+    await program.parseAsync(["tasks", "roadmap", "show", "1", "--json", "-C", root], { from: "user" });
+    const shown = JSON.parse(tasksHarness.output.out) as {
+      roadmap: { milestones: { tasks: { id: number; addedBy: string; addedForTask: number | null }[] }[] };
+    };
+    expect(shown.roadmap.milestones[0]?.tasks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 2, addedBy: "auto-run", addedForTask: 1 })]),
+    );
+    const refused = await program
+      .parseAsync(["tasks", "add", "--title", "X", "--milestone", "1", "-C", root], { from: "user" })
+      .catch((caught: unknown) => caught);
+    expect(exitCodeFor(refused)).toBe(2);
+  });
+
+  it("TC-AUTO-083: an answer to a waiting task is saved in the run's folder and taken by the run once", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    const question = "Which Stripe account key should payments use?";
+    const rules = happyRules(
+      [2],
+      [
+        { match: "QA agent.*Task #1:", times: 0, output: { result: "fail", failures: [], summary: "no key" } },
+        {
+          match: "diagnosis agent",
+          times: 0,
+          output: {
+            cause: "needs-user",
+            evidence: "STRIPE_KEY is missing",
+            fix: "",
+            question,
+            isCausedByLuseen: false,
+          },
+        },
+        ...happyRules([1]).slice(0, 2),
+      ],
+    );
+    expect(await auto(root, agentHarness({ rules }), { developers: 1, maxAttempts: 1 })).toBe(1);
+    const folder = runFolderOf(root);
+    const runId = path.basename(folder);
+    const state = JSON.parse(readFileSync(path.join(folder, "run.json"), "utf8")) as RunState;
+    expect(state).toMatchObject({ outcome: "needs-you" });
+    expect(state.tasks.find((item) => item.taskId === 1)).toMatchObject({ status: "needs-you", question });
+    expect(readFileSync(path.join(folder, "report.md"), "utf8").split("\n")[2]).toBe("## Needs you");
+
+    await expect(saveRunAnswer(root, runId, 2, "x")).rejects.toThrow(UsageError);
+    await expect(saveRunAnswer(root, runId, 1, " ")).rejects.toThrow(UsageError);
+    await saveRunAnswer(root, runId, 1, "Use the test key.");
+    expect(await takeRunAnswer(folder, 1)).toBe("Use the test key.");
+    expect(await takeRunAnswer(folder, 1)).toBeUndefined();
+
+    // FR-AUTO-049: a run that continues it starts the task with the answer given after it ended.
+    await saveRunAnswer(root, runId, 1, "Use the test key.");
+    const store = openStore(root);
+    store.setStatus(2, "open");
+    store.close();
+    const harness = agentHarness({ rules: happyRules([1, 2]) });
+    expect(await auto(root, harness)).toBe(0);
+    expect(harness.calls()[0]?.prompt).toContain("Use the test key.");
+  });
+
+  it("Code review run 1: Continue takes an answer whatever the last run's outcome, and only for tasks it runs", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    const question = "Which Stripe account key should payments use?";
+    const rules = happyRules(
+      [2],
+      [
+        { match: "QA agent.*Task #1:", times: 0, output: { result: "fail", failures: [], summary: "no key" } },
+        {
+          match: "diagnosis agent",
+          times: 0,
+          output: {
+            cause: "needs-user",
+            evidence: "STRIPE_KEY is missing",
+            fix: "",
+            question,
+            isCausedByLuseen: false,
+          },
+        },
+      ],
+    );
+    expect(await auto(root, agentHarness({ rules }), { developers: 1 })).toBe(1);
+    const folder = runFolderOf(root);
+    const runId = path.basename(folder);
+    // The run was stopped while task 1 waited for the user.
+    const state = JSON.parse(readFileSync(path.join(folder, "run.json"), "utf8")) as RunState;
+    writeFileSync(path.join(folder, "run.json"), JSON.stringify({ ...state, outcome: "interrupted" }));
+    await saveRunAnswer(root, runId, 1, "Use the test key.");
+
+    // A run that doesn't take task 1 leaves its answer for later.
+    const store = openStore(root);
+    store.setStatus(1, "done");
+    store.setStatus(2, "open");
+    store.close();
+    expect(await auto(root, agentHarness({ rules: happyRules([2]) }))).toBe(0);
+    expect(existsSync(path.join(folder, "answers", "task-1.json"))).toBe(true);
+
+    const reopened = openStore(root);
+    reopened.setStatus(1, "open");
+    reopened.close();
+    const harness = agentHarness({ rules: happyRules([1]) });
+    expect(await auto(root, harness)).toBe(0);
+    expect(harness.calls()[0]?.prompt).toContain("Use the test key.");
+  });
+
+  it("QA run 4 (DEF-5): Continue takes a task's newest answer and drops its older ones, so they never answer a later question", async () => {
+    const root = repository();
+    for (const runId of ["20261101-100000", "20261102-100000"]) {
+      const folder = path.join(root, ".luseen", "auto", runId);
+      mkdirSync(folder, { recursive: true });
+      const tasks = [{ taskId: 1, status: "needs-you", question: `Question in ${runId}?` }];
+      writeFileSync(path.join(folder, "run.json"), JSON.stringify({ runId, tasks }));
+      await saveRunAnswer(root, runId, 1, `Answer in ${runId}.`);
+    }
+    const first = await takeEarlierAnswers(root, new Set([1]));
+    expect(first.get(1)?.answer).toBe("Answer in 20261102-100000.");
+    expect(first.get(1)?.question).toBe("Question in 20261102-100000?");
+    expect((await takeEarlierAnswers(root, new Set([1]))).size).toBe(0);
   });
 
   it("TC-AUTO-021: every agent call is non-interactive, keeps its own session, uses the run's model and effort, and passes no dollar limit", async () => {
@@ -646,6 +1012,137 @@ describe("luseen auto on a real repository", () => {
       "#2 Second [planned] - 2 tasks to run",
     ]);
     expect(harness.output.out).toContain("#2 Task b: done");
+  });
+
+  it("TC-AUTO-098: --max-attempts sets the failed attempts before a task asks, saved in run.json and shown in the plan", async () => {
+    const root = repository();
+    roadmap(root, planned("a"));
+    const rules = happyRules(
+      [1],
+      [{ match: "QA agent.*Task #1:", times: 0, output: { result: "fail", failures: [], summary: "no" } }],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness, { maxAttempts: 2 })).toBe(1);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.maxAttempts).toBe(2);
+    expect(state.tasks[0]).toMatchObject({ status: "needs-you", attempt: 2 });
+    expect(harness.output.out + harness.output.err).toContain("Attempts per task: 2");
+  });
+
+  it("TC-AUTO-089: a run first brings in the work of earlier runs that HEAD doesn't have, oldest first", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c", ["a", "b"]));
+    markDone(root, 1, 2);
+    earlierRun(root, "20261101-100000", 1, { "src/one.txt": "one\n" });
+    earlierRun(root, "20261102-100000", 2, { "src/two.txt": "two\n" });
+    const rules = happyRules(
+      [3],
+      [
+        {
+          match: "developer agent.*Task #3:.*## Stage: implement",
+          times: 1,
+          commands: ["test -f src/one.txt && test -f src/two.txt"],
+          write: { "src/t3.txt": "task 3\n" },
+        },
+      ],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness)).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    const subjects = git(root, "log", "--format=%s", "--reverse", "--merges", state.runBranch).split("\n");
+    const first = subjects.indexOf("Bring in run 20261101-100000: tasks #1");
+    const second = subjects.indexOf("Bring in run 20261102-100000: tasks #2");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(second).toBeGreaterThan(first);
+    expect(subjects.findIndex((subject) => subject.startsWith("Merge task #3"))).toBeGreaterThan(second);
+    const ran = readFileSync(`${harness.recordFile}.commands.jsonl`, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { code: number });
+    expect(ran.map((item) => item.code)).toEqual([0]);
+    expect(state.earlierRuns?.map((run) => [run.runId, run.result])).toEqual([
+      ["20261101-100000", "merged"],
+      ["20261102-100000", "merged"],
+    ]);
+    expect(readFileSync(path.join(runFolderOf(root), "report.md"), "utf8")).toContain("## Earlier runs brought in");
+  });
+
+  it("TC-AUTO-090: an earlier run already in HEAD, or with no task merged, isn't brought in", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    markDone(root, 1);
+    const merged = earlierRun(root, "20261101-100000", 1, { "src/one.txt": "one\n" });
+    git(root, "merge", "-q", "--no-ff", "-m", "merge run", merged);
+    git(root, "branch", "luseen/auto/20261102-100000/run", "main");
+    git(root, "checkout", "-q", "luseen/auto/20261102-100000/run");
+    writeProject(root, { "src/wip.txt": "wip\n" });
+    git(root, "add", "--", "src/wip.txt");
+    git(root, "commit", "-q", "-m", "#2 WIP");
+    git(root, "checkout", "-q", "main");
+    expect(await auto(root, agentHarness({ rules: happyRules([2]) }))).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.earlierRuns).toEqual([]);
+    expect(git(root, "log", "--format=%s", state.runBranch)).not.toContain("Bring in run");
+  });
+
+  it("TC-AUTO-091: conflicting earlier runs are integrated by a developer and QA, then luseen commits the merge", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c", ["a", "b"]));
+    markDone(root, 1, 2);
+    earlierRun(root, "20261101-100000", 1, { "src/shared.txt": "one\n" });
+    earlierRun(root, "20261102-100000", 2, { "src/shared.txt": "two\n" });
+    const rules = happyRules(
+      [3],
+      [
+        {
+          match: "developer agent.*bringing the work of an earlier automated run",
+          times: 0,
+          write: { "src/shared.txt": "one\ntwo\n" },
+        },
+      ],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness)).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(git(root, "show", `${state.runBranch}:src/shared.txt`)).toBe("one\ntwo");
+    expect(state.earlierRuns?.map((run) => run.result)).toEqual(["merged", "integrated"]);
+    const integration = git(
+      root,
+      "log",
+      "--format=%H %P",
+      "-1",
+      `luseen/auto/${state.runId}/integrate-20261102-100000`,
+    );
+    expect(integration.split(" ")).toHaveLength(3);
+    const developer = harness
+      .calls()
+      .find((call) => call.prompt.includes("developer agent") && call.prompt.includes("bringing the work"));
+    expect(developer?.prompt).toContain("- src/shared.txt");
+    expect(
+      harness.calls().some((call) => /QA agent[\s\S]*bringing the work of an earlier automated run/.test(call.prompt)),
+    ).toBe(true);
+    expect(state.tasks.find((run) => run.taskId === 3)?.status).toBe("done");
+    // The integration step's sessions are readable, recorded under task 0 (QA of the preview, 2026-11-24).
+    const sessions = readdirSync(path.join(runFolderOf(root), "sessions")).map((name) =>
+      agentSessionSchema.parse(JSON.parse(readFileSync(path.join(runFolderOf(root), "sessions", name), "utf8"))),
+    );
+    expect(sessions.some((session) => session.taskId === 0 && session.step.startsWith("integrate-"))).toBe(true);
+  });
+
+  it("TC-AUTO-092: an earlier run whose conflicts are never resolved is left out, and the roadmap still runs", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c"));
+    markDone(root, 1, 2);
+    earlierRun(root, "20261101-100000", 1, { "src/shared.txt": "one\n" });
+    earlierRun(root, "20261102-100000", 2, { "src/shared.txt": "two\n" });
+    const rules = happyRules([3], [{ match: "bringing the work of an earlier automated run", times: 0 }]);
+    expect(await auto(root, agentHarness({ rules }))).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.earlierRuns?.map((run) => run.result)).toEqual(["merged", "left-out"]);
+    expect(state.earlierRuns?.[1]?.reason).toContain("src/shared.txt");
+    expect(state.outcome).toBe("completed");
+    expect(state.tasks.every((run) => run.question === null)).toBe(true);
+    expect(git(root, "show", `${state.runBranch}:src/shared.txt`)).toBe("one");
   });
 });
 

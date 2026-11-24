@@ -14,6 +14,19 @@ export const ENVIRONMENT_MAX_BUDGET_USD = 2;
 
 export const ENVIRONMENT_AGENT_TOOLS: readonly string[] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
+/** The devops agent, in the plugin and in `.claude/agents/` (FR-ENV-035, FR-ENV-036). */
+export const DEVOPS_AGENT_NAME = "devops";
+export const DEVOPS_AGENT_TOOLS: readonly string[] = [
+  "Read",
+  "Glob",
+  "Grep",
+  "Write",
+  "Edit",
+  "Bash",
+  "WebSearch",
+  "WebFetch",
+];
+
 export const BUILD_COMMANDS: readonly string[] = [
   "cd",
   "echo",

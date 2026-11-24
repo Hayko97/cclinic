@@ -1,23 +1,49 @@
 // The Jobs screen: every command the GUI ran, with its output as it comes (FR-GUI-033, FR-GUI-034).
 import { api, element, JOBS_CHANGED, jobStatus, notify, REPORTED_JOBS } from "./api.js";
 import { followView, viewTools } from "./follow.js";
+import { resetText } from "./limits.js";
 import { recordView, urls } from "./router.js";
 
-/** `view` is the output's follow view and search, made once the Jobs screen starts. */
-const state = { selected: undefined, events: undefined, view: undefined, watched: new Set(), watching: undefined };
+/**
+ * `view` is the output's follow view and search, made once the Jobs screen starts. `openTask` opens a task's panel
+ * on the canvas.
+ */
+const state = {
+  selected: undefined,
+  events: undefined,
+  view: undefined,
+  watched: new Set(),
+  watching: undefined,
+  openTask: () => undefined,
+};
 
 /** FR-GUI-062: how often running jobs are checked, so each one's end is announced even if nothing else asks. */
 const JOB_WATCH_MS = 2000;
 
-/** FR-GUI-062: a notice for a job that ended, with its result and a link to its output. */
+/** FR-GUI-092: a job's status, with a run's plan limit reset in the user's own time. */
+function statusText(job) {
+  const resetsAt = job.runResult?.limitResetsAt ?? null;
+  return resetsAt === null ? jobStatus(job) : jobStatus(job).replace(resetsAt, resetText(resetsAt));
+}
+
+/**
+ * FR-GUI-062, FR-GUI-092: a notice for a job that ended, with its result and a link to its output. A run that
+ * didn't finish everything stays, listing each task that needs the user with its question and a button to open it.
+ */
 function announce(job) {
-  notify(`${job.command}: ${jobStatus(job)}`, job.exitCode !== 0, {
-    label: "Show output",
-    run: () => {
-      document.querySelector('[data-view="jobs"]').click();
-      show(job.id);
+  const questions = job.runResult?.questions ?? [];
+  const isDone = job.runResult === null ? job.exitCode === 0 : job.runResult.outcome === "completed";
+  const asked = questions.map(({ taskId, title, question }) => ` #${taskId} ${title}: ${question}`);
+  notify(`${job.command}: ${statusText(job)}${asked.length === 0 ? "" : `. Needs you:${asked.join(";")}`}`, !isDone, [
+    ...questions.map(({ taskId }) => ({ label: `Open #${taskId}`, run: () => state.openTask(taskId) })),
+    {
+      label: "Show output",
+      run: () => {
+        document.querySelector('[data-view="jobs"]').click();
+        show(job.id);
+      },
     },
-  });
+  ]);
 }
 
 /** Jobs the page runs in the background to fill a form, which nobody waits on. */
@@ -45,15 +71,22 @@ function watch(jobs) {
   }
 }
 
-/** FR-GUI-055: the class that gives a job's status its icon. */
+/** FR-GUI-055, FR-GUI-092: the class that gives a job's status its icon. A run that ended but left work is paused. */
 function statusClass(job) {
-  const result = job.isRunning ? "is-running" : job.exitCode === 0 ? "is-ok" : "is-failed";
+  const outcome = job.runResult?.outcome ?? null;
+  const result = job.isRunning
+    ? "is-running"
+    : job.exitCode === 0
+      ? "is-ok"
+      : outcome !== null && outcome !== "interrupted"
+        ? "is-paused"
+        : "is-failed";
   return `job-status ${result}`;
 }
 
 function showTitle(job) {
   const title = document.getElementById("output-title");
-  title.textContent = `${job.command} · ${jobStatus(job)}`;
+  title.textContent = `${job.command} · ${statusText(job)}`;
   title.className = statusClass(job);
 }
 
@@ -90,7 +123,7 @@ export async function refreshJobs() {
               "aria-current": String(job.id === state.selected),
               onClick: () => show(job.id),
             },
-            `${job.command} · ${jobStatus(job)}`,
+            `${job.command} · ${statusText(job)}`,
           ),
         ),
       ),
@@ -143,7 +176,9 @@ export function show(id) {
   refreshJobs().catch((error) => notify(error.message, true));
 }
 
-export function startJobs() {
+/** `openTask` opens a task's panel, for a run's notice (FR-GUI-092). */
+export function startJobs(openTask) {
+  state.openTask = openTask;
   const output = document.getElementById("output");
   const follow = followView(output);
   const tools = viewTools(output, { follow, label: "output" });

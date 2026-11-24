@@ -96,6 +96,13 @@ function writeRun(root: string, roadmapId: number, runningTasks: number[], sessi
       costUsd: 1.3,
       reason: null,
       requirementIds: [],
+      role: "developer",
+      attempt: 1,
+      attempts: [],
+      question: null,
+      answers: [],
+      waitingFor: null,
+      addedForTask: null,
     })),
     skippedInProgress: [],
   };

@@ -5,6 +5,12 @@ import { UsageError } from "./errors.js";
 export const TASK_STATUSES = ["open", "in-progress", "done", "blocked"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** FR-TASK-030: who added a task, and who works on it in an automated run. */
+export const TASK_ADDERS = ["user", "pm", "auto-run"] as const;
+export type TaskAdder = (typeof TASK_ADDERS)[number];
+export const TASK_ROLES = ["developer", "devops"] as const;
+export type TaskRole = (typeof TASK_ROLES)[number];
+
 export const ROADMAP_STATUSES = ["planned", "in-progress", "done"] as const;
 export type RoadmapStatus = (typeof ROADMAP_STATUSES)[number];
 
@@ -34,6 +40,20 @@ export interface Task {
   readonly dependsOn: readonly number[];
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** FR-TASK-030 */
+  readonly addedBy: TaskAdder;
+  /** The automated run that added it, and the task it was added for, or null. */
+  readonly addedInRun: string | null;
+  readonly addedForTask: number | null;
+  readonly role: TaskRole;
+}
+
+/** FR-TASK-030: a task an automated run adds for a failing task (automated-mode FR-AUTO-051). */
+export interface TaskOrigin {
+  readonly addedBy: TaskAdder;
+  readonly addedInRun: string;
+  readonly addedForTask: number;
+  readonly role: TaskRole;
 }
 
 export const TASK_LIMITS = { title: 200, text: 4000 } as const;
@@ -56,7 +76,10 @@ export const taskInputSchema = z.object({
   spec: specNameSchema.optional(),
   dependsOn: z.array(idSchema).default([]),
 });
-export type TaskInput = z.input<typeof taskInputSchema> & { readonly milestoneId?: number };
+export type TaskInput = z.input<typeof taskInputSchema> & {
+  readonly milestoneId?: number;
+  readonly origin?: TaskOrigin;
+};
 
 /** A whole approved plan, saved by `luseen plan` in one transaction (FR-TASK-027). */
 export interface PlannedTask {
@@ -144,6 +167,12 @@ export function renderTaskList(tasks: readonly Task[]): string {
   return tasks.map(taskLine).join("\n");
 }
 
+function addedByText(task: Task): string {
+  const run = task.addedInRun === null ? "" : `, in run ${task.addedInRun}`;
+  const forTask = task.addedForTask === null ? "" : `, for task #${task.addedForTask}`;
+  return `${task.addedBy}${run}${forTask}`;
+}
+
 export function renderTask(task: Task, milestone: Milestone | undefined): string {
   const dependsOn = task.dependsOn.length === 0 ? "none" : task.dependsOn.map((id) => `#${id}`).join(", ");
   return [
@@ -152,6 +181,8 @@ export function renderTask(task: Task, milestone: Milestone | undefined): string
     `  Milestone: ${milestone === undefined ? "none" : `#${milestone.id} ${milestone.title}`}`,
     `  Spec: ${task.spec ?? "none"}`,
     `  Depends on: ${dependsOn}`,
+    `  Role: ${task.role}`,
+    `  Added by: ${addedByText(task)}`,
     `  Created: ${task.createdAt}`,
     `  Updated: ${task.updatedAt}`,
     ...(task.description === null ? [] : ["", task.description]),

@@ -1,6 +1,6 @@
 /** Task worktrees for automated runs, created and removed by tasks that start and finish together (FR-AUTO-042). */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as gitRepository from "../../src/adapters/git/git-repository.js";
@@ -107,5 +107,56 @@ describe("task worktrees for tasks that run at the same time", () => {
     expect(count("worktree remove")).toBe(4);
     expect(count("worktree prune")).toBe(4);
     expect(mostInFlight).toBe(1);
+  });
+});
+
+describe("secret files an agent writes in a task's worktree (FR-AUTO-045)", () => {
+  it("TC-AUTO-084: a new .env, key or credentials file is never committed or shown in a diff; templates are", async () => {
+    const root = repository();
+    const run = await openRun(root);
+    const worktree = await run.createTaskWorktree("luseen/auto/run-1/task-1");
+    writeProject(worktree, {
+      ".env": "DB_PASSWORD=secret-env\n",
+      "app/.env.local": "TOKEN=secret-local\n",
+      "certs/server.pem": "secret-pem\n",
+      id_rsa: "secret-key\n",
+      ".env.example": "DB_PASSWORD=\n",
+      ".env.sample": "DB_PASSWORD=\n",
+      "docker-compose.yml": "services: {}\n",
+    });
+    const diff = await run.diff(worktree);
+    expect(diff).toContain("docker-compose.yml");
+    expect(diff).toContain(".env.example");
+    expect(diff).not.toMatch(/secret-(env|local|pem|key)/);
+    expect(await run.commitAll(worktree, "task 1")).toBe(true);
+    const files = git(root, "ls-tree", "-r", "--name-only", "luseen/auto/run-1/task-1").split("\n");
+    expect(files).toEqual(expect.arrayContaining([".env.example", ".env.sample", "docker-compose.yml", "README.md"]));
+    for (const secret of [".env", "app/.env.local", "certs/server.pem", "id_rsa"]) expect(files).not.toContain(secret);
+    // Kept on disk for the agent's own use, just not in Git.
+    expect(existsSync(path.join(worktree, ".env"))).toBe(true);
+    // A second commit with only the secret left changes nothing.
+    expect(await run.commitAll(worktree, "again")).toBe(false);
+    await run.removeWorktree(worktree);
+    await run.close();
+  });
+
+  it("TC-AUTO-084: a .env made by moving the tracked .env.example and filling it in isn't committed", async () => {
+    const root = repository();
+    writeProject(root, { ".env.example": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=app\nDB_USER=app\nDB_PASSWORD=\n" });
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "template");
+    const run = await openRun(root);
+    const worktree = await run.createTaskWorktree("luseen/auto/run-1/task-1");
+    // The agent deletes the template and writes .env with the same lines plus a password: Git sees a rename.
+    rmSync(path.join(worktree, ".env.example"));
+    writeProject(worktree, {
+      ".env": "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=app\nDB_USER=app\nDB_PASSWORD=secret-env\n",
+    });
+    expect(await run.diff(worktree)).not.toContain("secret-env");
+    expect(await run.commitAll(worktree, "task 1")).toBe(true);
+    const files = git(root, "ls-tree", "-r", "--name-only", "luseen/auto/run-1/task-1").split("\n");
+    expect(files).not.toContain(".env");
+    await run.removeWorktree(worktree);
+    await run.close();
   });
 });

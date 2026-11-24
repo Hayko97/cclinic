@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_SKILLS, AGENT_WORKFLOW, renderAgentsBlock } from "./agent-skills.js";
 import { ENVIRONMENT_AGENT_ALLOWED_TOOLS, ENVIRONMENT_AGENT_DENIED_TOOLS } from "./constants/environment.js";
-import { changedOutsideEnvironment, environmentFileSchema, formatEnvironmentReview } from "./environment.js";
+import {
+  changedOutsideEnvironment,
+  ENVIRONMENT_MISSING_FOR_PREVIEW,
+  environmentFileSchema,
+  formatEnvironmentReview,
+} from "./environment.js";
 
 const webPart = {
   name: "web",
@@ -142,5 +147,15 @@ describe("the local-env skill", () => {
 
   it("TC-ENV-001: the AGENTS.md section lists the skill", () => {
     expect(renderAgentsBlock("docs")).toContain("`local-env`");
+  });
+
+  it("TC-ENV-056: the AGENTS.md section and preview_start send environment setup to the devops agent first", () => {
+    for (const source of ["project", "plugin"] as const)
+      expect(renderAgentsBlock("docs", source)).toContain(
+        "If the file doesn't exist, set it up with the `devops` agent, or with the `local-env` skill if you can't run agents.",
+      );
+    expect(ENVIRONMENT_MISSING_FOR_PREVIEW).toBe(
+      "There's no .luseen/environment/environment.json. Set up the local environment with the devops agent, or with the local-env skill if you can't run agents, then call preview_start again.",
+    );
   });
 });

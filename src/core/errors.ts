@@ -8,6 +8,10 @@ export class LuseenError extends Error {
 }
 
 export class UsageError extends LuseenError {}
+/** FR-AUTO-043: a run refused for a reason that committing the project fixes, so `--json` holds `fix: "commit"`. */
+export class UncommittedProjectError extends UsageError {
+  readonly fix = "commit";
+}
 export class NoProviderError extends LuseenError {}
 export class ValidationFailedError extends LuseenError {
   constructor(

@@ -8,12 +8,14 @@ import {
   exitMeaning,
   jobArgs,
   NO_OUTPUT,
+  runEnd,
   splitLines,
   type JobKind,
   type JobOutput,
   type JobRequest,
   type OutputLine,
   type OutputStream,
+  type RunResult,
 } from "../core/gui.js";
 import { createLineRedactor } from "../core/redaction.js";
 
@@ -42,6 +44,8 @@ export interface JobSummary {
   readonly endedAt: string | null;
   readonly exitCode: number | null;
   readonly exitMeaning: string | null;
+  /** FR-GUI-092: how an ended auto run went, from its result; null for other jobs. */
+  readonly runResult: RunResult | null;
   readonly isRunning: boolean;
 }
 
@@ -131,6 +135,7 @@ export function createJobs(ports: JobPorts): Jobs {
           endedAt: null,
           exitCode: null,
           exitMeaning: null,
+          runResult: null,
           isRunning: true,
         },
         isCancelling: false,
@@ -166,7 +171,9 @@ export function createJobs(ports: JobPorts): Jobs {
           ...record.summary,
           endedAt: ports.now().toISOString(),
           exitCode,
-          exitMeaning: exitMeaning(exitCode),
+          ...(request.command === "auto"
+            ? runEnd(exitCode, record.output.lines)
+            : { exitMeaning: exitMeaning(exitCode), runResult: null }),
           isRunning: false,
         };
         emit(record, { type: "end", job: record.summary });

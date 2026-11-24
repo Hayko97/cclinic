@@ -22,3 +22,4 @@ Acceptance criteria from the user's point of view.
 | VAL-ENV-016 | FR-ENV-030, FR-ENV-031 | Previews don't get in the way | A failed preview is explained and I can still review, and a documentation change doesn't start one |
 | VAL-ENV-017 | FR-ENV-032 | My local data is safe | The preview stays up while I look, and my data isn't deleted without my say |
 | VAL-ENV-018 | FR-ENV-033 | I stay in charge of commits | Environment files are committed only when I agree |
+| VAL-ENV-019 | FR-ENV-035, FR-ENV-036, FR-ENV-037 | Setting up the environment is a job for a DevOps agent, like design is for the designer | My project, and the luseen plugin, have a `devops` agent that sets up and fixes my local preview and tests, and agents hand environment work to it |

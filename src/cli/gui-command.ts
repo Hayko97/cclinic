@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { openInBrowser } from "../adapters/browser/open-browser.js";
+import { commitProject } from "../adapters/git/commit-project.js";
 import { claudeConfigFolder, claudeTranscriptPath } from "../adapters/llm/agent-process.js";
 import { isProcessRunning } from "../adapters/storage/file-lock.js";
 import { createAssetReader, startGuiServer } from "../adapters/http/gui-server.js";
@@ -13,7 +14,7 @@ import { projectPaths } from "../adapters/storage/document-store.js";
 import { readPlanLimits } from "../adapters/config/limits-store.js";
 import { plansFolder } from "../adapters/storage/plan-store.js";
 import { acquireGuiLock, readLayout, readMcpConfig, saveLayout } from "../adapters/storage/gui-store.js";
-import { createRunLister, readRunFiles } from "../adapters/storage/run-store.js";
+import { checkNoRunGoing, createRunLister, readRunFiles, saveRunAnswer } from "../adapters/storage/run-store.js";
 import { openTaskStore } from "../adapters/storage/task-store.js";
 import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
 import {
@@ -298,12 +299,18 @@ export async function runGuiCommand(
             if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
             throw error;
           }),
+        // FR-GUI-091: never while a run started elsewhere is going.
+        commitProject: async () => {
+          await checkNoRunGoing(target);
+          return commitProject(target, context.environment);
+        },
       },
       jobs,
       readAsset: createAssetReader(),
       canvas: canvasPorts(target, context.environment, dependencies.every ?? every),
       answers: { update: (key, decide) => openWorkflowStore(target).update(key, decide), now: () => new Date() },
       readRunFiles: (runId) => readRunFiles(target, runId),
+      saveRunAnswer: (runId, taskId, answer) => saveRunAnswer(target, runId, taskId, answer),
       planner,
     });
     const server = await startGuiServer({

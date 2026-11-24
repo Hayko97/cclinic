@@ -52,6 +52,10 @@ const task = (id: number, dependsOn: number[] = []): Task => ({
   dependsOn,
   createdAt: TIME,
   updatedAt: TIME,
+  addedBy: "user",
+  addedInRun: null,
+  addedForTask: null,
+  role: "developer",
 });
 
 const planned = (

@@ -40,6 +40,8 @@ const STEP_LABELS = {
   "spec-review": "Spec review",
   implement: "Implement",
   qa: "QA",
+  diagnosis: "Diagnosis",
+  "missing-work": "PM: missing work",
   merge: "Merge",
   preview: "Preview",
   approval: "Approval",
@@ -60,12 +62,39 @@ const STEP_STATUS_LABELS = {
  * `transcript` is the open transcript's event stream and its follow view. `answering` is an answer whose notes are
  * being written, kept across redraws.
  */
+/** FR-GUI-092: the step an attempt failed at, and a diagnosis's cause, in words. */
+const FAILED_STEP_LABELS = { "spec-review": "spec review", qa: "QA", review: "PM review", merge: "merge" };
+const CAUSE_LABELS = {
+  environment: "Environment",
+  permissions: "Permissions",
+  spec: "Spec",
+  implementation: "Implementation",
+  tests: "Tests",
+  dependency: "Dependency",
+  "needs-user": "Needs you",
+};
+/** FR-GUI-092: the latest attempt's state, in words and as a step status, from the task's status in its run. */
+const ATTEMPT_STATUSES = {
+  running: { label: "Running", step: "running" },
+  done: { label: "Done", step: "passed" },
+  waiting: { label: "Waiting to start", step: "not-started" },
+  open: { label: "Stopped with the run", step: "not-started" },
+  blocked: { label: "Failed", step: "failed" },
+  skipped: { label: "Skipped", step: "skipped" },
+};
+
 const state = {
   open: undefined,
   pickedSessionId: undefined,
   transcript: undefined,
   shown: "",
   answering: undefined,
+  /**
+   * FR-GUI-092: the answer being written to a run's question, by `<run>/<task>/<attempt>`, with what was refused; and the
+   * questions answered, so the box isn't offered again before the run takes the answer.
+   */
+  runAnswer: undefined,
+  sentAnswers: new Set(),
   /** FR-GUI-032: the past run whose report and logs are shown, with what was read. */
   pastRun: undefined,
 };
@@ -596,6 +625,8 @@ function nowDoing(row, task) {
 function steps(task) {
   if (task.steps === null) return null;
   const { source, rows } = task.steps;
+  // FR-GUI-092: with more than one attempt, each attempt's steps are headed by its number.
+  const hasAttempts = rows.some((row) => row.attempt !== null && row.attempt > 1);
   return element(
     "section",
     {},
@@ -603,33 +634,189 @@ function steps(task) {
     element(
       "ol",
       { className: "plain steps", "aria-label": "Workflow steps" },
-      rows.map((row) => {
-        const taken =
-          row.startedAt === null
-            ? null
-            : row.endedAt === null
-              ? row.status === "running"
-                ? timer(row.startedAt)
-                : null
-              : duration(Date.parse(row.endedAt) - Date.parse(row.startedAt));
-        const times =
-          row.startedAt !== null ? ["Started ", when(row.startedAt)] : row.endedAt !== null ? [when(row.endedAt)] : [];
-        return element(
+      rows.flatMap((row, index) => [
+        hasAttempts && row.attempt !== null && row.attempt !== rows[index - 1]?.attempt
+          ? element("li", { className: "step-attempt", "data-attempt": row.attempt }, `Attempt ${row.attempt}`)
+          : null,
+        stepRow(row, source, task),
+      ]),
+    ),
+  );
+}
+
+function stepRow(row, source, task) {
+  const taken =
+    row.startedAt === null
+      ? null
+      : row.endedAt === null
+        ? row.status === "running"
+          ? timer(row.startedAt)
+          : null
+        : duration(Date.parse(row.endedAt) - Date.parse(row.startedAt));
+  const times =
+    row.startedAt !== null ? ["Started ", when(row.startedAt)] : row.endedAt !== null ? [when(row.endedAt)] : [];
+  return element(
+    "li",
+    { className: `step step-${row.status}`, "data-step": `${row.step}-${row.round ?? 0}` },
+    element(
+      "div",
+      { className: "step-head" },
+      element("span", { className: "step-name" }, stepName(row, source)),
+      element("span", { className: `badge step-status is-${row.status}` }, STEP_STATUS_LABELS[row.status]),
+      taken === null ? null : element("span", { className: "step-time" }, taken),
+    ),
+    times.length === 0 ? null : element("div", { className: "muted step-when" }, ...times),
+    row.status === "running" || row.status === "waiting" ? nowDoing(row, task) : null,
+  );
+}
+
+/** FR-GUI-092: a failed attempt, with the diagnosis the next attempt acts on. */
+function failedAttempt(attempt) {
+  const { diagnosis } = attempt;
+  return element(
+    "li",
+    { className: "attempt is-failed", "data-attempt": attempt.number },
+    element(
+      "div",
+      { className: "step-head" },
+      element("span", { className: "step-name" }, `Attempt ${attempt.number}`),
+      element("span", { className: "badge step-status is-failed" }, STEP_STATUS_LABELS.failed),
+      element("span", { className: "muted" }, `at ${FAILED_STEP_LABELS[attempt.failedStep] ?? attempt.failedStep}`),
+    ),
+    element("p", { className: "attempt-reason" }, attempt.reason),
+    diagnosis === null
+      ? element("p", { className: "muted" }, "No diagnosis came back for this attempt.")
+      : element(
+          "dl",
+          { className: "details diagnosis" },
+          row("Cause", CAUSE_LABELS[diagnosis.cause] ?? diagnosis.cause),
+          row("Evidence", element("pre", { className: "text" }, diagnosis.evidence)),
+          row("Fix", diagnosis.fix),
+        ),
+  );
+}
+
+/** FR-GUI-092: the task's attempts in its newest run, newest first: the one going now, then each failed one. */
+function attempts(task) {
+  const { run } = task;
+  if (run === null || (run.attempt === 0 && run.attempts.length === 0)) return null;
+  const failed = [...run.attempts].reverse();
+  const isLatestFailed = run.attempts.some((attempt) => attempt.number === run.attempt);
+  const latest =
+    isLatestFailed || run.attempt === 0
+      ? null
+      : element(
           "li",
-          { className: `step step-${row.status}`, "data-step": `${row.step}-${row.round ?? 0}` },
+          { className: "attempt", "data-attempt": run.attempt },
           element(
             "div",
             { className: "step-head" },
-            element("span", { className: "step-name" }, stepName(row, source)),
-            element("span", { className: `badge step-status is-${row.status}` }, STEP_STATUS_LABELS[row.status]),
-            taken === null ? null : element("span", { className: "step-time" }, taken),
+            element("span", { className: "step-name" }, `Attempt ${run.attempt}`),
+            element(
+              "span",
+              { className: `badge step-status is-${ATTEMPT_STATUSES[run.status]?.step ?? "not-started"}` },
+              ATTEMPT_STATUSES[run.status]?.label ?? run.status,
+            ),
           ),
-          times.length === 0 ? null : element("div", { className: "muted step-when" }, ...times),
-          row.status === "running" || row.status === "waiting" ? nowDoing(row, task) : null,
         );
-      }),
+  return element(
+    "section",
+    {},
+    element("h3", {}, "Attempts"),
+    element("ol", { className: "plain attempts", "aria-label": "Attempts" }, latest, failed.map(failedAttempt)),
+  );
+}
+
+/** FR-GUI-092: sends the answer to a task's question in a run, showing what was refused in place. */
+async function sendRunAnswer(task, key) {
+  const draft = state.runAnswer;
+  state.runAnswer = { ...draft, isSending: true, error: "" };
+  render();
+  try {
+    const { message } = await api(`/api/runs/${encodeURIComponent(task.run.runId)}/tasks/${task.id}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ answer: draft.text }),
+    });
+    state.sentAnswers.add(key);
+    state.runAnswer = undefined;
+    notify(message);
+  } catch (error) {
+    state.runAnswer = { ...draft, isSending: false, error: error.message };
+  }
+  render();
+}
+
+/**
+ * FR-GUI-092: what a task in a run asks the user, with an answer box. A live run starts a new attempt with the
+ * answer; once the run has ended, Continue takes it.
+ */
+function runQuestion(task) {
+  if (task.run?.status !== "needs-you" || task.run.question === null) return null;
+  // A later question, after another attempt, gets its own answer.
+  const key = `${task.run.runId}/${task.id}/${task.run.attempt}`;
+  const heading = [element("h3", {}, "Waiting for you"), element("p", { className: "question" }, task.run.question)];
+  if (state.sentAnswers.has(key))
+    return element(
+      "section",
+      { className: "waiting-question run-question", "aria-label": "Waiting for you" },
+      ...heading,
+      element(
+        "p",
+        { role: "status" },
+        task.run.isLive
+          ? "Answer sent. The run starts a new attempt with it."
+          : "Answer sent. Continue the run on its roadmap to use it.",
+      ),
+    );
+  const draft = state.runAnswer?.key === key ? state.runAnswer : { key, text: "", error: "", isSending: false };
+  const text = element("textarea", {
+    id: "run-answer",
+    "data-focus": "run-answer",
+    rows: 3,
+    disabled: draft.isSending,
+  });
+  text.value = draft.text;
+  text.addEventListener("input", () => {
+    state.runAnswer = { ...draft, text: text.value };
+  });
+  return element(
+    "section",
+    { className: "waiting-question run-question", "aria-label": "Waiting for you" },
+    ...heading,
+    element(
+      "form",
+      {
+        className: "answer-notes",
+        onSubmit: (event) => {
+          event.preventDefault();
+          state.runAnswer = { ...draft, text: text.value };
+          void sendRunAnswer(task, key);
+        },
+      },
+      element("label", { for: "run-answer" }, "Your answer"),
+      text,
+      element("p", { className: "error", role: "alert" }, draft.error),
+      element(
+        "div",
+        { className: "actions" },
+        element(
+          "button",
+          { type: "submit", className: "primary", "data-focus": "send-run-answer", disabled: draft.isSending },
+          draft.isSending ? "Sending…" : "Send",
+        ),
+      ),
     ),
   );
+}
+
+/** FR-GUI-092: who added the task, and what it waits for in its run. */
+function origin(task) {
+  const waitingFor = task.run?.status === "waiting" ? task.run.waitingFor : null;
+  const facts = [
+    task.addedForTask === null ? null : `Added by the PM for #${task.addedForTask}`,
+    waitingFor === null ? null : `Waiting for #${waitingFor}, which needs your answer`,
+  ].filter((fact) => fact !== null);
+  return facts.length === 0 ? null : facts.map((fact) => element("p", { className: "muted task-origin" }, fact));
 }
 
 /** FR-GUI-056: the live run the task is in: done tasks against total, and the time since it started. */
@@ -893,6 +1080,7 @@ function renderTask(task) {
     {},
     element("h2", { className: "panel-task-title" }, task.title),
     task.description === null ? null : element("p", { className: "description" }, task.description),
+    origin(task),
     element(
       "dl",
       { className: "details" },
@@ -900,14 +1088,17 @@ function renderTask(task) {
         "Status",
         element("span", { className: `badge status status-${task.status}` }, STATUS_LABELS[task.status] ?? task.status),
       ),
+      row("Role", task.role === "devops" ? ROLE_LABELS.devops : null),
       row("Mode", task.mode === null ? "None" : MODE_LABELS[task.mode]),
       row("Run", task.runId),
       row("Step", task.step),
       row("Spec", task.spec),
     ),
     waiting(task.change),
+    runQuestion(task),
     taskActions(task),
     runSection(task),
+    attempts(task),
     steps(task),
     dependencies(task),
     agents(task),

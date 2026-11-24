@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import { DESIGNER_AGENT_NAME } from "./constants/design.js";
+import { DEVOPS_AGENT_NAME } from "./constants/environment.js";
 import { PRODUCT_NAME, SKILL_FILE } from "./constants/paths.js";
 import {
   MARKETPLACE_DESCRIPTION,
@@ -25,6 +26,7 @@ import { CLAUDE_SETTINGS_FILE, MCP_CONFIG_FILE, MCP_SERVER_NAME } from "./consta
 import {
   AGENT_SKILLS,
   renderDesignerAgent,
+  renderDevopsAgent,
   renderPmAgent,
   renderSkill,
   withoutStamp,
@@ -167,5 +169,6 @@ export function renderClaudePlugin(info: PackageInfo): ReadonlyMap<string, strin
     `${PLUGIN_AGENTS_FOLDER}/${DESIGNER_AGENT_NAME}.md`,
     withoutStamp(renderDesignerAgent(PLUGIN_DOCS_PATH, NO_HASH)),
   );
+  add(`${PLUGIN_AGENTS_FOLDER}/${DEVOPS_AGENT_NAME}.md`, withoutStamp(renderDevopsAgent(PLUGIN_DOCS_PATH, NO_HASH)));
   return files;
 }

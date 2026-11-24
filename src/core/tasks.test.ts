@@ -39,6 +39,10 @@ const task = (id: number, extra: Partial<Task> = {}): Task => ({
   dependsOn: [],
   createdAt: TIME,
   updatedAt: TIME,
+  addedBy: "user",
+  addedInRun: null,
+  addedForTask: null,
+  role: "developer",
   ...extra,
 });
 

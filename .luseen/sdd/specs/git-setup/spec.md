@@ -2,7 +2,7 @@
 
 ## Goal
 
-Detect Git state (installed, repository, remote) read-only, create a local repository with git init only after user confirmation, alert non-fatally when no remote exists, and use the last 14 days of sanitised commit history as context for combine and spec generation, without ever committing, staging, adding remotes or pushing.
+Detect Git state (installed, repository, remote) read-only, create a local repository with git init only after user confirmation, alert non-fatally when no remote exists, and use the last 14 days of sanitised commit history as context for combine and spec generation, without ever adding remotes or pushing, and committing only when the user asks for it (automated-mode FR-AUTO-043).
 
 ## Requirements
 
@@ -14,7 +14,7 @@ Detect Git state (installed, repository, remote) read-only, create a local repos
 | FR-GIT-004 | When no repository exists, luseen must run git init in the target only after the user confirms (or --yes is given) and before the first Claude call, using init.defaultBranch and falling back to main. | confirmed | `sdd/specs/git-setup/spec.md:27-30`, `sdd/specs/git-setup/verification.md:13-14`, `sdd/decisions/0004-git-setup.md:16`, `src/adapters/git/git-repository.ts:92-96` |
 | FR-GIT-005 | luseen must not run git init when the user declines confirmation or when the scan finds nothing to analyse. | confirmed | `sdd/specs/git-setup/spec.md:27-28`, `sdd/specs/git-setup/verification.md:15-16`, `sdd/decisions/0004-git-setup.md:16` |
 | FR-GIT-006 | luseen must not create a nested repository when the target is inside an existing repository, and a submodule or subfolder repository must not count as the parent. | confirmed | `sdd/specs/git-setup/spec.md:85-86`, `sdd/specs/git-setup/verification.md:17` |
-| FR-GIT-007 | luseen must never stage files, make commits, change Git config, create a .gitignore, add or create a remote, or push. | confirmed | `sdd/specs/git-setup/spec.md:29-30`, `sdd/specs/git-setup/spec.md:36`, `sdd/decisions/0004-git-setup.md:14-15`, `sdd/specs/git-setup/verification.md:18-19` |
+| FR-GIT-007 | luseen must never change Git config, add or create a remote, or push. It must stage files, make a commit, or create or change a `.gitignore` only when the user asks it to commit the project (automated-mode FR-AUTO-043 to FR-AUTO-045, gui FR-GUI-091), and automated runs commit only on their own branches (automated-mode FR-AUTO-013). Generation and `git init` must never stage, commit or write a `.gitignore`. | confirmed | `sdd/specs/git-setup/spec.md:29-30`, `sdd/specs/git-setup/spec.md:36`, `sdd/decisions/0004-git-setup.md:14-15`, `sdd/specs/git-setup/verification.md:18-19` |
 | FR-GIT-008 | When a repository has no remote, luseen must include in the run result a non-failing alert with GitHub, GitLab and Bitbucket instructions to create a remote, add it and push, and the exit code must be unchanged. | confirmed | `sdd/specs/git-setup/spec.md:35-36`, `sdd/specs/git-setup/spec.md:64-79`, `sdd/specs/git-setup/verification.md:20-21` |
 | FR-GIT-009 | luseen must not show the remote alert when a remote exists or when --no-git is used, and --quiet must hide the alert while --json must still include it. | confirmed | `sdd/specs/git-setup/verification.md:22`, `sdd/specs/git-setup/spec.md:56`, `sdd/specs/git-setup/spec.md:87` |
 | FR-GIT-010 | luseen must show only the remote name and host, never URL credentials, and must not send remote URLs to Claude. | confirmed | `sdd/specs/git-setup/spec.md:37`, `sdd/specs/git-setup/verification.md:24`, `sdd/specs/git-setup/validation.md:11` |
@@ -31,7 +31,7 @@ Detect Git state (installed, repository, remote) read-only, create a local repos
 | FR-GIT-021 | luseen must never bypass Git's dubious-ownership protection. | confirmed | `src/adapters/git/git-repository.ts:117-126`, `sdd/specs/git-setup/verification.md:48` |
 | FR-GIT-022 | luseen must invoke Git with an argument array and no shell, a timeout, a cleaned environment and hardening options (--no-ext-diff, --no-textconv, core.fsmonitor=false) so repository config cannot run programs, and must pass paths literally. | confirmed | `sdd/specs/git-setup/spec.md:61`, `src/core/constants/git.ts:23-41`, `sdd/specs/git-setup/verification.md:49-50`, `sdd/specs/git-setup/validation.md:15` |
 | FR-GIT-023 | The 14-day window, history limits, excluded paths and provider links must be defined only as named constants in src/core/constants/git.ts. | confirmed | `sdd/specs/git-setup/spec.md:62`, `sdd/specs/git-setup/verification.md:51`, `src/core/git-history.test.ts:146-161` |
-| FR-GIT-024 | luseen must recommend adding a .gitignore when one is missing in a newly created repository without creating it. | confirmed | `sdd/specs/git-setup/spec.md:29-30`, `sdd/specs/git-setup/verification.md:19` |
+| FR-GIT-024 | luseen must recommend adding a .gitignore when one is missing in a newly created repository, without creating it during generation. Committing the project may create it (automated-mode FR-AUTO-045). | confirmed | `sdd/specs/git-setup/spec.md:29-30`, `sdd/specs/git-setup/verification.md:19` |
 
 ## Edge cases
 
@@ -53,7 +53,7 @@ Detect Git state (installed, repository, remote) read-only, create a local repos
 
 ## Non-goals
 
-- Creating commits, branches or remotes
+- Creating commits, branches or remotes during generation. The only commit luseen makes on the user's branch is the one the user asks for before an automated run (automated-mode FR-AUTO-043)
 - Pushing to a remote
 - Provider login
 - Sending full diffs

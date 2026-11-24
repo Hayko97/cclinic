@@ -18,3 +18,4 @@ Acceptance criteria from the user's point of view.
 | VAL-TASK-012 | FR-TASK-003, FR-TASK-012, FR-TASK-023, FR-TASK-027 | Roadmaps come only from the PM, and are saved whole | Creating a roadmap or milestone by hand is refused and points me to `luseen plan`, and an approved plan is saved completely or not at all |
 | VAL-TASK-013 | FR-TASK-024, FR-TASK-025, FR-TASK-026 | I can see which roadmaps exist and how far along each is | One command lists every roadmap with its status and task counts, and another shows a roadmap's milestones and tasks in full |
 | VAL-TASK-014 | FR-TASK-028, FR-TASK-029 | I can drop a roadmap without losing tasks | Removing a roadmap keeps its tasks, and a wrong ID gives a clear error and changes nothing |
+| VAL-TASK-015 | FR-TASK-030 | I can tell which tasks the agents added and why | A task added during an automated run shows that the PM added it, in which run, for which task, and whether it's DevOps work |

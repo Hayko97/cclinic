@@ -152,6 +152,13 @@ function runState(runId: string, change: Partial<RunState> = {}): RunState {
         costUsd: 1.25,
         reason: null,
         requirementIds: [],
+        role: "developer",
+        attempt: 1,
+        attempts: [],
+        question: null,
+        answers: [],
+        waitingFor: null,
+        addedForTask: null,
       },
     ],
     skippedInProgress: [],
@@ -215,6 +222,22 @@ describe("Run with AI through the API", () => {
     // Only one run at a time.
     const second = await postJob(gui, { command: "auto", confirmed: true, options });
     expect(second.status).toBe(409);
+  });
+
+  it("TC-GUI-150: attempts per task start the run with --max-attempts, and 0 or 51 are refused in the CLI's words", async () => {
+    const jobs = scriptedJobs(PLAN);
+    const gui = await startScripted(makeTempFolder(), jobs);
+    for (const maxAttempts of [0, 51]) {
+      const refused = await postJob(gui, { command: "auto", options: { roadmap: 1, maxAttempts } });
+      expect(refused.status).toBe(400);
+      expect((JSON.parse(refused.body) as { error: string }).error).toBe(
+        `option '--max-attempts <n>' argument '${maxAttempts}' is invalid. It must be a whole number from 1 to 50.`,
+      );
+    }
+    expect(jobs.started).toEqual([]);
+    const options = { roadmap: 1, developers: 2, maxAttempts: 3 };
+    expect((await postJob(gui, { command: "auto", confirmed: true, options })).status).toBe(201);
+    expect(jobs.started).toEqual([["auto", "--roadmap=1", "--developers=2", "--max-attempts=3", "--yes", "--json"]]);
   });
 
   it("FR-GUI-027: values the CLI would refuse are refused in the CLI's words, and nothing starts", async () => {

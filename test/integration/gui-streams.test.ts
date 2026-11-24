@@ -111,12 +111,14 @@ describe("GUI event streams", () => {
         isEmpty: () => Promise.resolve(false),
         newProject: () => Promise.resolve(null),
         readStyleGuide: () => Promise.resolve(undefined),
+        commitProject: () => Promise.reject(new Error("Not used here.")),
       },
       jobs,
       canvas: EMPTY_CANVAS,
       answers: NO_ANSWERS,
       planner: NO_PLANNER,
       readRunFiles: () => Promise.resolve(undefined),
+      saveRunAnswer: () => Promise.resolve(),
       readAsset: () => Promise.resolve(""),
     });
     server = await startGuiServer({ host: "127.0.0.1", port: 0, isPortFixed: false, handle });

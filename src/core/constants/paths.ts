@@ -9,6 +9,10 @@ export const LOCK_FILE_NAME = ".lock";
 /** Held for a moment by the one process removing an abandoned lock. */
 export const LOCK_BREAKER_SUFFIX = ".break";
 export const TASKS_DB_FILE = "tasks.db";
+/** The task database and the side files SQLite may write next to it. */
+export const TASKS_DB_FILES: readonly string[] = ["", "-journal", "-wal", "-shm"].map(
+  (suffix) => `${TASKS_DB_FILE}${suffix}`,
+);
 /** Visual review docs written by the review-doc skill, outside the documents folder (FR-SKILL-033). */
 export const REVIEWS_FOLDER = `${TOOL_FOLDER_NAME}/reviews`;
 export const REVIEW_DOC_SKILL_NAME = "review-doc";

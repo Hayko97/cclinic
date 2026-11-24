@@ -17,7 +17,8 @@ repository root
     ├── skills/<10 agent skills>/SKILL.md
     ├── skills/{init,plan,status,gui}/SKILL.md     /luseen:init … /luseen:gui
     ├── agents/pm.md                     read-only PM agent
-    └── agents/designer.md               UI/UX designer and UI developer (ui-design FR-DSGN-038)
+    ├── agents/designer.md               UI/UX designer and UI developer (ui-design FR-DSGN-038)
+    └── agents/devops.md                 DevOps engineer for the local environment (local-environment FR-ENV-036)
 
 user's project, after /luseen:init or `luseen`
 ├── .mcp.json                            luseen → npx luseen mcp

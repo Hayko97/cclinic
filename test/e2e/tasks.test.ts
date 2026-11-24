@@ -77,7 +77,21 @@ describe("tasks commands", () => {
     tasks(root, "add", "--title", "Lock", "--description", "After 5", "--spec", "auth", "--depends-on", "1");
     const { task } = JSON.parse(tasks(root, "show", "2", "--json").stdout) as { task: Record<string, unknown> };
     expect(Object.keys(task).sort()).toEqual(
-      ["createdAt", "dependsOn", "description", "id", "milestoneId", "spec", "status", "title", "updatedAt"].sort(),
+      [
+        "createdAt",
+        "dependsOn",
+        "description",
+        "id",
+        "milestoneId",
+        "spec",
+        "status",
+        "title",
+        "updatedAt",
+        "addedBy",
+        "addedInRun",
+        "addedForTask",
+        "role",
+      ].sort(),
     );
     expect(task).toMatchObject({ id: 2, title: "Lock", description: "After 5", milestoneId: null, spec: "auth" });
     expect(task.dependsOn).toEqual([1]);

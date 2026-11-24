@@ -17,6 +17,7 @@ import {
   TRANSCRIPT_MAX_TEXT_CHARS,
 } from "./constants/gui.js";
 import {
+  ANSWER_MAX_CHARS,
   ATTACHMENT_LIMITS,
   AUTO_LIMITS,
   PLAN_ID_PATTERN,
@@ -35,6 +36,7 @@ import {
   unknownModelMessage,
   wholeNumberRule,
 } from "./option-rules.js";
+import { RUN_OUTCOMES, type RunOutcome } from "./automation.js";
 import { EXIT_CODES } from "./errors.js";
 import type { TranscriptEntry } from "./canvas.js";
 import {
@@ -176,7 +178,9 @@ export type Route =
   | { readonly name: "session-events"; readonly id: string }
   | { readonly name: "answer"; readonly key: string }
   | { readonly name: "run-files"; readonly id: string }
+  | { readonly name: "run-answer"; readonly runId: string; readonly taskId: number }
   | { readonly name: "stop-run" }
+  | { readonly name: "commit-project" }
   | { readonly name: "plan" }
   | { readonly name: "plan-events" }
   | { readonly name: "plan-start" }
@@ -248,6 +252,15 @@ const ROUTES: readonly {
   { method: "POST", pattern: new RegExp(`^${CHANGE_PATH}/answer$`), route: (key) => ({ name: "answer", key }) },
   // FR-GUI-032: a run's report and logs, by run ID only.
   { method: "GET", pattern: new RegExp(`^/api/runs/(${RUN_ID_SOURCE})$`), route: (id) => ({ name: "run-files", id }) },
+  // FR-GUI-092: the user's answer to a task's question in a run.
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/runs/(${RUN_ID_SOURCE}/tasks/[1-9]\\d{0,9})/answer$`),
+    route: (parameter) => {
+      const [runId = "", , taskId = ""] = parameter.split("/");
+      return { name: "run-answer", runId, taskId: Number(taskId) };
+    },
+  },
   // FR-GUI-023 to FR-GUI-026: the one planning session.
   { method: "GET", pattern: /^\/api\/plan$/, route: () => ({ name: "plan" }) },
   { method: "GET", pattern: /^\/api\/plan\/events$/, route: () => ({ name: "plan-events" }) },
@@ -289,6 +302,8 @@ const ROUTES: readonly {
   },
   // FR-GUI-031: stops the run the GUI started.
   { method: "POST", pattern: /^\/api\/run\/stop$/, route: () => ({ name: "stop-run" }) },
+  // FR-GUI-091: commits the project, so a run can start from it.
+  { method: "POST", pattern: /^\/api\/project\/commit$/, route: () => ({ name: "commit-project" }) },
 ];
 
 export function matchRoute(method: string, path: string): Route | undefined {
@@ -300,6 +315,15 @@ export function matchRoute(method: string, path: string): Route | undefined {
 }
 
 const patternSchema = z.string().min(1).max(GUI_MAX_PATTERN_LENGTH);
+
+/** FR-GUI-092: an answer to a task's question in an automated run, within the run's own limit. */
+export const runAnswerRequestSchema = z.strictObject({
+  answer: z
+    .string()
+    .trim()
+    .min(1, "Type an answer first.")
+    .max(ANSWER_MAX_CHARS, `An answer can be at most ${ANSWER_MAX_CHARS} characters.`),
+});
 
 /** FR-GUI-038: an answer to a change's waiting question, naming the question the user saw. */
 export const answerRequestSchema = z.strictObject({
@@ -452,6 +476,7 @@ export const autoOptionsSchema = z.strictObject({
   model: modelValueSchema.optional(),
   effort: effortValueSchema.optional(),
   timeoutMinutes: limit("--timeout-minutes <n>", LIMITS.timeoutMinutes),
+  maxAttempts: limit("--max-attempts <n>", AUTO_LIMITS.attempts),
 });
 export type AutoOptions = z.output<typeof autoOptionsSchema>;
 
@@ -472,6 +497,7 @@ function autoArgs(options: AutoOptions): string[] {
     ["--model", options.model],
     ["--effort", options.effort],
     ["--timeout-minutes", options.timeoutMinutes],
+    ["--max-attempts", options.maxAttempts],
   ];
   return valued.flatMap(([flag, value]) => (value === undefined ? [] : [`${flag}=${value}`]));
 }
@@ -643,6 +669,13 @@ export function blockingJob<T extends { readonly kind: JobKind }>(kind: JobKind,
   return CONFLICTING.has(kind) ? running.find((job) => CONFLICTING.has(job.kind)) : undefined;
 }
 
+/** FR-GUI-091: the running run or setup job that stops Commit the project, if any. */
+export function blockingCommit<T extends { readonly kind: JobKind; readonly isRunning: boolean }>(
+  jobs: readonly T[],
+): T | undefined {
+  return jobs.find((job) => job.isRunning && (job.kind === "auto" || CONFLICTING.has(job.kind)));
+}
+
 export type OutputStream = "stdout" | "stderr";
 
 export interface OutputLine {
@@ -684,6 +717,85 @@ const EXIT_MEANINGS: Readonly<Record<number, string>> = {
 /** FR-GUI-033: what an exit code means, as the CLI uses it. */
 export function exitMeaning(code: number): string {
   return EXIT_MEANINGS[code] ?? `Exited with code ${code}`;
+}
+
+/** FR-GUI-092: how an automated run ended, from the result `luseen auto --json` printed. */
+export interface RunResult {
+  /** Null when the run itself failed. */
+  readonly outcome: RunOutcome | null;
+  readonly done: number;
+  readonly needYou: number;
+  readonly limitResetsAt: string | null;
+  /** Each task that needs the user, with its question. */
+  readonly questions: readonly { readonly taskId: number; readonly title: string; readonly question: string }[];
+}
+
+const runResultSchema = z.object({
+  status: z.literal("success"),
+  outcome: z.enum(RUN_OUTCOMES),
+  limitResetsAt: z.string().nullable().optional(),
+  tasks: z.array(
+    z.object({ taskId: z.number(), title: z.string(), status: z.string(), question: z.string().nullable().optional() }),
+  ),
+});
+const failureSchema = z.object({ status: z.literal("error"), message: z.string() });
+
+/** The newest line of output that `schema` accepts as JSON. */
+function newestResult<T>(lines: readonly OutputLine[], schema: z.ZodType<T>): T | undefined {
+  for (const line of [...lines].reverse()) {
+    if (line.stream !== "stdout") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line.text);
+    } catch {
+      continue;
+    }
+    const result = schema.safeParse(parsed);
+    if (result.success) return result.data;
+  }
+  return undefined;
+}
+
+/**
+ * FR-GUI-092: an ended auto job's meaning and result, from its output, which is already redacted (FR-GUI-011). The
+ * word Failed is kept for a run that itself failed, with the error's message; a stopped run is Stopped.
+ */
+export function runEnd(
+  exitCode: number,
+  lines: readonly OutputLine[],
+): { readonly exitMeaning: string; readonly runResult: RunResult | null } {
+  if (exitCode === EXIT_CODES.sigint || exitCode === EXIT_CODES.sigterm)
+    return { exitMeaning: exitMeaning(exitCode), runResult: null };
+  const ended = newestResult(lines, runResultSchema);
+  if (ended === undefined) {
+    if (exitCode === EXIT_CODES.success) return { exitMeaning: exitMeaning(exitCode), runResult: null };
+    const said = newestResult(lines, failureSchema)?.message ?? lines.at(-1)?.text ?? exitMeaning(exitCode);
+    return {
+      exitMeaning: `Failed: ${said}`,
+      runResult: { outcome: null, done: 0, needYou: 0, limitResetsAt: null, questions: [] },
+    };
+  }
+  const done = ended.tasks.filter((task) => task.status === "done").length;
+  const needYou = ended.tasks.filter((task) => task.status === "needs-you" || task.status === "blocked").length;
+  const runResult: RunResult = {
+    outcome: ended.outcome,
+    done,
+    needYou,
+    limitResetsAt: ended.limitResetsAt ?? null,
+    questions: ended.tasks.flatMap((task) =>
+      task.status === "needs-you" && typeof task.question === "string"
+        ? [{ taskId: task.taskId, title: task.title, question: task.question }]
+        : [],
+    ),
+  };
+  const meanings: Readonly<Record<RunOutcome, string>> = {
+    completed: `Finished: all ${done} done`,
+    "needs-you": `Finished: ${done} done, ${needYou} need you`,
+    partial: `Finished: ${done} done, ${needYou} need you`,
+    "limit-reached": `Paused: plan limit reached, resets ${runResult.limitResetsAt ?? "later"}`,
+    interrupted: exitMeaning(EXIT_CODES.sigint),
+  };
+  return { exitMeaning: meanings[ended.outcome], runResult };
 }
 
 /** FR-PLAN-042: one entry of the Plan panel's conversation, from the session's Claude transcript. */

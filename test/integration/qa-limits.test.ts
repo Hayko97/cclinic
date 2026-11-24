@@ -217,7 +217,7 @@ describe("limits.json saves", () => {
 });
 
 describe("QA: a plain HTTP 429 isn't a usage limit", () => {
-  it("FR-AUTO-025: a 429 with an allowed rate_limit_event fails the round, which is retried, and the run completes", async () => {
+  it("FR-AUTO-025, FR-AUTO-023: a 429 with an allowed rate_limit_event is run again without counting a round, and the run completes", async () => {
     const root = repository();
     roadmap(root, ["a"]);
     const throttled: FakeClaudeRule = {
@@ -234,7 +234,7 @@ describe("QA: a plain HTTP 429 isn't a usage limit", () => {
     expect(state.outcome).toBe("completed");
     expect(state.limitResetsAt).toBeNull();
     expect(state.tasks[0]?.status).toBe("done");
-    expect(state.tasks[0]?.rounds.specReviews).toBe(2);
+    expect(state.tasks[0]?.rounds.specReviews).toBe(1);
     expect(harness.calls().filter((call) => call.prompt.includes("reviewing a spec change"))).toHaveLength(2);
   });
 

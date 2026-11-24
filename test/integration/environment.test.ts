@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirm } from "@inquirer/prompts";
 import { readEnvironmentFile, snapshotFiles } from "../../src/adapters/storage/environment-store.js";
+import { buildPluginFiles } from "../../src/adapters/storage/plugin-files.js";
+import { installSkills } from "../../src/adapters/storage/skill-installer.js";
 import type { CommandContext } from "../../src/cli/command-context.js";
 import { runEnvironmentCommand } from "../../src/cli/environment-command.js";
 import {
@@ -13,6 +15,7 @@ import {
   type AfterGenerateInput,
 } from "../../src/cli/environment-step.js";
 import { createReporter } from "../../src/cli/reporter.js";
+import { AGENT_SKILLS, devopsInstructions, withoutStamp } from "../../src/core/agent-skills.js";
 import { EnvironmentStepError, UsageError, ValidationFailedError } from "../../src/core/errors.js";
 import { makeTempFolder, writeProject } from "../support/helpers.js";
 
@@ -282,5 +285,59 @@ describe("the environment store", () => {
       ".luseen/sdd/overview.md",
       "src/a.ts",
     ]);
+  });
+});
+
+describe("the devops agent", () => {
+  const DEVOPS = ".claude/agents/devops.md";
+
+  it("TC-ENV-054: luseen skills installs it, marked, and leaves an edited copy alone", async () => {
+    const root = makeTempFolder();
+    const out = path.join(root, ".luseen/sdd");
+    expect(await installSkills({ target: root, out, isForced: false })).toContainEqual({
+      path: DEVOPS,
+      status: "installed",
+    });
+    const agent = readFileSync(path.join(root, DEVOPS), "utf8");
+    expect(agent).toMatch(/^---\nname: devops\n/);
+    expect(agent).toContain("tools: Read, Glob, Grep, Write, Edit, Bash, WebSearch, WebFetch\n");
+    expect(agent).toMatch(/^metadata:\n {2}generated-by: luseen\n {2}content-hash: "[0-9a-f]{64}"\n/m);
+    expect(agent).toContain(
+      "luseen's DevOps engineer. Use it to set up, fix or explain the project's local environment",
+    );
+    for (const rule of [
+      "Follow the project's `AGENTS.md` lifecycle for every change to the project's files",
+      "Never use `sudo`",
+      "Never commit or push",
+      "Never read `.env` or other secret files",
+      "such as Docker itself or a secret",
+    ])
+      expect(agent).toContain(rule);
+    const localEnv = AGENT_SKILLS.find((skill) => skill.name === "local-env")?.body ?? "";
+    expect(agent).toContain(localEnv.replaceAll("{{DOCS}}", ".luseen/sdd"));
+    expect(agent).toContain(devopsInstructions(".luseen/sdd"));
+
+    const edited = `${agent}\nMy own note.\n`;
+    writeFileSync(path.join(root, DEVOPS), edited);
+    expect(await installSkills({ target: root, out, isForced: false })).toContainEqual({
+      path: DEVOPS,
+      status: "skipped: edited, use --force to replace",
+    });
+    expect(readFileSync(path.join(root, DEVOPS), "utf8")).toBe(edited);
+  });
+
+  it("TC-ENV-055: --plugin doesn't install it, and the plugin ships the same instructions", async () => {
+    const plugin = makeTempFolder();
+    const pluginOut = path.join(plugin, ".luseen/sdd");
+    await installSkills({ target: plugin, out: pluginOut, isForced: false, skillSource: "plugin" });
+    expect(existsSync(path.join(plugin, DEVOPS))).toBe(false);
+
+    const shipped = String((await buildPluginFiles(REPO)).get("plugins/luseen/agents/devops.md"));
+    expect(readFileSync(path.join(REPO, "plugins/luseen/agents/devops.md"), "utf8")).toBe(shipped);
+    const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(shipped)?.[1] ?? "";
+    expect(frontmatter.split("\n").map((line) => line.split(":")[0])).toEqual(["name", "description", "tools"]);
+    const root = makeTempFolder();
+    await installSkills({ target: root, out: path.join(root, ".luseen/sdd"), isForced: false });
+    expect(withoutStamp(readFileSync(path.join(root, DEVOPS), "utf8"))).toBe(shipped);
   });
 });

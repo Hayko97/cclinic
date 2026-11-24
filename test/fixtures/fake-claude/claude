@@ -5,7 +5,10 @@
 // (a regex on the prompt) fits and that has uses left (`times`, default 1, 0 for unlimited). A rule can
 // set `output` (structured output), `message`, `cost`, `exitCode`, `delayMs`, `hang`, `silent` (exit with no
 // result line), `events` (stream events written before the result, such as a `rate_limit_event`) and `write`
-// (files to write, relative to the working folder).
+// (files to write, relative to the working folder). `permissionDenials` (shell commands) are reported as denied in
+// the result's `permission_denials`; `commands` are shell commands the agent runs: each is checked against
+// --allowedTools and --disallowedTools as Claude Code does, then run, with its result appended to
+// FAKE_CLAUDE_RECORD + ".commands.jsonl", or reported as denied.
 // Planning turns (roadmap-planning): with --session-id or --resume, the call is written to a Claude Code-style
 // transcript under CLAUDE_CONFIG_DIR (or HOME/.claude). A rule can also set `toolUses` (tool calls written to the
 // stream and the transcript, such as Read) and `tools` (MCP tool calls made through the server in --mcp-config;
@@ -53,6 +56,35 @@ if (record) {
 }
 
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+
+/**
+ * Like Claude Code in dontAsk mode: a shell command runs only when no part of it, split at ;, &&, || and |, matches
+ * a --disallowedTools rule, and every part matches an --allowedTools rule. `Bash` alone allows any command, a rule
+ * ending in " *" also matches the bare command, and leading VAR=value assignments are ignored.
+ */
+function isDeniedCommand(command) {
+  const listAfter = (flag) => {
+    const at = args.indexOf(flag);
+    if (at === -1) return [];
+    const end = args.findIndex((arg, index) => index > at && arg.startsWith("--"));
+    return args.slice(at + 1, end === -1 ? undefined : end);
+  };
+  const escape = (text) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const matches = (rule, part) => {
+    if (rule === "Bash") return true;
+    const inner = /^Bash\((.*)\)$/.exec(rule)?.[1];
+    if (inner === undefined) return false;
+    if (inner.endsWith(" *") && part === inner.slice(0, -2)) return true;
+    return new RegExp(`^${inner.split("*").map(escape).join(".*")}$`).test(part);
+  };
+  const parts = command
+    .split(/\s*(?:;|&&|\|\||\|)\s*/)
+    .map((part) => part.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ""))
+    .filter(Boolean);
+  const denied = listAfter("--disallowedTools");
+  const allowed = listAfter("--allowedTools");
+  return parts.some((part) => denied.some((rule) => matches(rule, part)) || !allowed.some((rule) => matches(rule, part)));
+}
 
 const scriptFile = process.env.FAKE_CLAUDE_SCRIPT;
 // FAKE_CLAUDE_FALLBACK: a call no rule matches, such as generation's, gets the default behaviour below instead.
@@ -156,6 +188,15 @@ script: if (scriptFile) {
       fs.mkdirSync(require("node:path").dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
+    const denials = [...(rule.permissionDenials ?? [])].map((command) => ({ tool_name: "Bash", tool_use_id: "d", tool_input: { command } }));
+    for (const command of rule.commands ?? []) {
+      if (isDeniedCommand(command)) {
+        denials.push({ tool_name: "Bash", tool_use_id: "d", tool_input: { command } });
+        continue;
+      }
+      const ran = require("node:child_process").spawnSync("sh", ["-c", command], { encoding: "utf8" });
+      if (record) fs.appendFileSync(`${record}.commands.jsonl`, `${JSON.stringify({ command, code: ran.status, stdout: ran.stdout })}\n`);
+    }
     const isError = (rule.exitCode ?? 0) !== 0;
     for (const event of rule.events ?? []) emit(event);
     if (rule.silent) process.exit(rule.exitCode ?? 1);
@@ -166,6 +207,7 @@ script: if (scriptFile) {
       result: rule.message ?? "Done.",
       ...(rule.apiErrorStatus === undefined ? {} : { api_error_status: rule.apiErrorStatus }),
       ...(rule.output === undefined ? {} : { structured_output: rule.output }),
+      ...(denials.length === 0 ? {} : { permission_denials: denials }),
       total_cost_usd: rule.cost ?? 0.01,
     });
     process.exit(rule.exitCode ?? 0);

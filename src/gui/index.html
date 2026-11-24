@@ -335,11 +335,14 @@
             <select name="effort" data-efforts></select
           ></label>
           <label>Time limit per agent, minutes <input name="timeoutMinutes" inputmode="numeric" /></label>
+          <label>Attempts per task <input name="maxAttempts" inputmode="numeric" /></label>
         </div>
+        <p id="auto-committed" class="commit-result" role="status" hidden></p>
         <pre id="auto-plan" hidden></pre>
         <p id="auto-error" class="error" role="alert"></p>
         <div class="actions">
           <button id="auto-cancel" type="button">Cancel</button>
+          <button id="auto-commit" type="button" class="primary" hidden>Commit the project</button>
           <button id="auto-show-plan" type="submit" class="primary">Show the plan</button>
           <button id="auto-start" type="button" class="primary" hidden>Start the run</button>
         </div>

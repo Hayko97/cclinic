@@ -206,7 +206,7 @@ describe("task store", () => {
     created(root).close();
     const file = tasksDatabaseFile(tool(root));
     const database = new DatabaseSync(file);
-    database.exec("PRAGMA user_version = 3");
+    database.exec("PRAGMA user_version = 4");
     database.close();
     const before = readFileSync(file);
     for (const mode of ["read", "update", "create"] as const) {
@@ -509,7 +509,7 @@ describe("tasks commands", () => {
     expect(readFileSync(file).equals(before)).toBe(true);
     await tasks(root, "add", "--title", "X");
     const database = new DatabaseSync(file);
-    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     database.close();
     const overview = await json<{ roadmaps: { title: string; milestones: { title: string; tasks: Task[] }[] }[] }>(
       root,
@@ -580,5 +580,72 @@ describe("tasks commands", () => {
     expect(existsSync(path.join(root, ".luseen/cache"))).toBe(false);
     expect(existsSync(path.join(root, ".luseen/failed"))).toBe(false);
     expect(readFileSync(tasksDatabaseFile(tool(root))).equals(before)).toBe(true);
+  });
+});
+
+/** A version 2 database, as written by the previous luseen, with a roadmap, a milestone and 2 tasks. */
+function writeVersion2(file: string): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const database = new DatabaseSync(file);
+  database.exec(`
+    CREATE TABLE roadmaps (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, goal TEXT, created_at TEXT NOT NULL);
+    CREATE TABLE milestones (id INTEGER PRIMARY KEY AUTOINCREMENT, roadmap_id INTEGER NOT NULL REFERENCES roadmaps(id),
+      title TEXT NOT NULL, goal TEXT, position INTEGER NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, milestone_id INTEGER REFERENCES milestones(id),
+      title TEXT NOT NULL, description TEXT, spec TEXT,
+      status TEXT NOT NULL CHECK (status IN ('open', 'in-progress', 'done', 'blocked')),
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE task_dependencies (task_id INTEGER NOT NULL REFERENCES tasks(id),
+      depends_on_id INTEGER NOT NULL REFERENCES tasks(id), PRIMARY KEY (task_id, depends_on_id));
+    PRAGMA user_version = 2;
+    INSERT INTO roadmaps (title, created_at) VALUES ('Launch', 't');
+    INSERT INTO milestones (roadmap_id, title, position, created_at) VALUES (1, 'M1', 1, 't');
+    INSERT INTO tasks (milestone_id, title, status, created_at, updated_at)
+      VALUES (1, 'Payments', 'blocked', 't', 't'), (1, 'Receipts', 'open', 't', 't');
+    INSERT INTO task_dependencies VALUES (2, 1);
+  `);
+  database.close();
+}
+
+describe("who added a task", () => {
+  it("TC-TASK-041: a version 2 database goes up one version on the first write, and keeps who added each task", async () => {
+    const root = makeTempFolder();
+    const file = tasksDatabaseFile(tool(root));
+    writeVersion2(file);
+    const before = readFileSync(file);
+    expect((await json<{ task: Task }>(root, "show", "2")).task).toMatchObject({ dependsOn: [1], addedBy: "user" });
+    expect(readFileSync(file).equals(before)).toBe(true);
+
+    const store = openTaskStore(tool(root), "update");
+    const added = store?.addTask({
+      title: "Run Postgres for development and tests",
+      description: "Postgres runs in Docker Compose.",
+      milestoneId: 1,
+      origin: { addedBy: "auto-run", addedInRun: "20261121-114210", addedForTask: 1, role: "devops" },
+    });
+    store?.close();
+    const database = new DatabaseSync(file);
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    database.close();
+
+    expect((await json<{ task: Task }>(root, "show", String(added?.id))).task).toMatchObject({
+      id: 3,
+      milestoneId: 1,
+      addedBy: "auto-run",
+      addedInRun: "20261121-114210",
+      addedForTask: 1,
+      role: "devops",
+    });
+    expect((await json<{ task: Task }>(root, "show", "1")).task).toMatchObject({
+      title: "Payments",
+      status: "blocked",
+      addedBy: "user",
+      addedInRun: null,
+      addedForTask: null,
+      role: "developer",
+    });
+    const text = await tasks(root, "show", "3");
+    expect(text).toContain("Added by: auto-run, in run 20261121-114210, for task #1");
+    expect(text).toContain("Role: devops");
   });
 });

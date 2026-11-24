@@ -28,6 +28,10 @@ function task(id: number, milestoneId: number | null, change: Partial<Task> = {}
     dependsOn: [],
     createdAt: minutesAgo(60),
     updatedAt: minutesAgo(60),
+    addedBy: "user",
+    addedInRun: null,
+    addedForTask: null,
+    role: "developer",
     ...change,
   };
 }
@@ -76,6 +80,13 @@ function run(roadmapId: number, taskIds: number[], sessions: AgentSession[], isL
       costUsd: 1.3,
       reason: null,
       requirementIds: [],
+      role: "developer",
+      attempt: 1,
+      attempts: [],
+      question: null,
+      answers: [],
+      waitingFor: null,
+      addedForTask: null,
     })),
     skippedInProgress: [],
   };
@@ -399,5 +410,90 @@ describe("layout", () => {
     expect(tidied.frames).toEqual({ "roadmap-2": { x: 900, y: 0 } });
     expect(tidied.cards).toEqual({ "task-5": { x: 9, y: 9 } });
     expect(tidyFrame(view, saved, "roadmap-42")).toBe(saved);
+  });
+
+  it("TC-GUI-147, TC-GUI-148: a task shows its attempts, diagnoses and question from its run, redacted", () => {
+    const live = run(1, [1, 2, 3], []);
+    const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const [first, second, third] = live.state.tasks;
+    if (first === undefined || second === undefined || third === undefined) throw new Error("No tasks");
+    const state: RunState = {
+      ...live.state,
+      tasks: [
+        { ...first, status: "needs-you", question: `Which Stripe key? Not ${key}` },
+        {
+          ...second,
+          attempt: 2,
+          attempts: [
+            {
+              number: 1,
+              branch: "b",
+              failedStep: "qa",
+              reason: "QA failed",
+              rounds: { specReviews: 1, qaRuns: 3, implementationReviews: 0 },
+              permissionDenials: [],
+              diagnosis: {
+                cause: "environment",
+                evidence: `connection refused on 5432 with ${key}`,
+                fix: "start Postgres",
+                question: "",
+                isCausedByLuseen: false,
+              },
+            },
+          ],
+        },
+        { ...third, status: "waiting", waitingFor: 1 },
+      ],
+    };
+    const view = buildCanvas(
+      sources({
+        overview: {
+          roadmaps: [
+            roadmap(1, [
+              {
+                id: 1,
+                tasks: [
+                  task(1, 1, { status: "blocked" }),
+                  task(2, 1, { status: "in-progress" }),
+                  task(3, 1, { role: "devops", addedBy: "auto-run", addedInRun: "r", addedForTask: 2 }),
+                ],
+              },
+            ]),
+          ],
+          unassigned: [],
+        },
+        runs: [{ ...live, state }],
+      }),
+      NOW,
+    );
+    const byId = new Map(view.tasks.map((item) => [item.id, item]));
+    expect(byId.get(1)).toMatchObject({ needsYou: true, run: { status: "needs-you" } });
+    expect(byId.get(1)?.run?.question).not.toContain(key);
+    expect(byId.get(2)?.run).toMatchObject({
+      attempt: 2,
+      attempts: [{ number: 1, failedStep: "qa", diagnosis: { cause: "environment", fix: "start Postgres" } }],
+    });
+    expect(byId.get(2)?.run?.attempts[0]?.diagnosis?.evidence).not.toContain(key);
+    expect(byId.get(3)).toMatchObject({ role: "devops", addedForTask: 2, run: { status: "waiting", waitingFor: 1 } });
+  });
+
+  it("FR-GUI-084, FR-GUI-092: a run that ended needing the user offers Continue", () => {
+    const ended = run(1, [1], [], false);
+    const [first] = ended.state.tasks;
+    if (first === undefined) throw new Error("No task");
+    const state: RunState = {
+      ...ended.state,
+      finishedAt: minutesAgo(1),
+      outcome: "needs-you",
+      tasks: [{ ...first, status: "needs-you", question: "Which Stripe key?" }],
+    };
+    const view = buildCanvas(
+      sources({
+        overview: { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(1, 1, { status: "blocked" })] }])], unassigned: [] },
+        runs: [{ ...ended, state }],
+      }),
+      NOW,
+    );
+    expect(view.roadmaps[0]?.continueWith).toMatchObject({ developers: 2, model: "haiku" });
   });
 });

@@ -86,6 +86,7 @@ function runState(runId: string, change: Partial<RunState>): RunState {
     model: "haiku",
     effort: "low",
     timeoutMinutes: 20,
+    maxAttempts: 3,
     limitResetsAt: null,
     tasks: [
       {
@@ -98,6 +99,13 @@ function runState(runId: string, change: Partial<RunState>): RunState {
         costUsd: 1.25,
         reason: null,
         requirementIds: [],
+        role: "developer",
+        attempt: 1,
+        attempts: [],
+        question: null,
+        answers: [],
+        waitingFor: null,
+        addedForTask: null,
       },
       {
         taskId: 2,
@@ -109,6 +117,13 @@ function runState(runId: string, change: Partial<RunState>): RunState {
         costUsd: 2.15,
         reason: "The run was stopped.",
         requirementIds: [],
+        role: "developer",
+        attempt: 1,
+        attempts: [],
+        question: null,
+        answers: [],
+        waitingFor: null,
+        addedForTask: null,
       },
     ],
     skippedInProgress: [],
@@ -268,11 +283,49 @@ describe("Claude plan limits instead of dollars", () => {
     await vi.waitFor(() => {
       expect(jobs.started.some((args) => args.includes("--yes"))).toBe(true);
     });
-    const options = ["--roadmap=1", "--developers=2", "--model=haiku", "--effort=low", "--timeout-minutes=20"];
+    // TC-GUI-150: the run's attempts per task are kept too.
+    expect(await dialog.locator('input[name="maxAttempts"]').inputValue()).toBe("3");
+    const options = [
+      "--roadmap=1",
+      "--developers=2",
+      "--model=haiku",
+      "--effort=low",
+      "--timeout-minutes=20",
+      "--max-attempts=3",
+    ];
     const preview = jobs.started.find((args) => args.includes("--dry-run"));
     const run = jobs.started.find((args) => args.includes("--yes"));
     expect(preview).toEqual(["auto", ...options, "--dry-run", "--json"]);
     expect(run).toEqual(["auto", ...options, "--yes", "--json"]);
+  });
+
+  it("QA run 3, FR-GUI-084: a run saved before attempts per task existed continues with the default, not sending it", async () => {
+    // Older run.json files have no maxAttempts; JSON drops the undefined value.
+    const older = { outcome: "interrupted", maxAttempts: undefined } as unknown as Partial<RunState>;
+    const { page, jobs } = await open(older, null);
+    await page.locator('[data-frame="roadmap-1"] [data-action="continue-run"]').click();
+    const dialog = page.locator("#auto-dialog");
+    const attempts = dialog.locator('input[name="maxAttempts"]');
+    await expect.poll(() => attempts.getAttribute("placeholder")).toBe("Default: 8");
+    expect(await attempts.inputValue()).toBe("");
+    await dialog.locator("#auto-show-plan").click();
+    await expect.poll(() => dialog.locator("#auto-start").isVisible()).toBe(true);
+    const preview = jobs.started.find((args) => args.includes("--dry-run")) ?? [];
+    expect(preview.some((arg) => arg.startsWith("--max-attempts"))).toBe(false);
+  });
+
+  it("QA run 3, TC-GUI-150: attempts per task of 0, 51 or abc show the CLI's message and start nothing", async () => {
+    const { page, jobs } = await open({ outcome: "completed" }, null);
+    await page.locator('[data-frame="roadmap-1"] [data-action="run-ai"]').click();
+    const dialog = page.locator("#auto-dialog");
+    for (const value of ["0", "51", "abc"]) {
+      await dialog.locator('input[name="maxAttempts"]').fill(value);
+      await dialog.locator("#auto-show-plan").click();
+      await expect
+        .poll(() => dialog.locator("#auto-error").textContent())
+        .toBe(`option '--max-attempts <n>' argument '${value}' is invalid. It must be a whole number from 1 to 50.`);
+    }
+    expect(jobs.started.filter((args) => args[0] === "auto")).toEqual([]);
   });
 
   it("TC-GUI-136: a run that reached a plan limit offers Continue too, and one that completed offers Run with AI", async () => {

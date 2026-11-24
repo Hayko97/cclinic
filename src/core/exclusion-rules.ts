@@ -36,6 +36,12 @@ function isSecretName(name: string): boolean {
   );
 }
 
+/** FR-DISC-002: a secret file, or a file in a secret folder, by its path relative to the project. */
+export function isSecretPath(path: string): boolean {
+  const segments = path.split("/");
+  return segments.some((segment) => SECRET_FOLDERS.has(segment)) || isSecretName(segments.at(-1) ?? path);
+}
+
 export interface RuleContext {
   readonly outFolder?: string;
   readonly nupkgFolders?: ReadonlySet<string>;

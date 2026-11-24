@@ -13,7 +13,13 @@ import {
   UI_DESIGN_SKILL_NAME,
 } from "./constants/design.js";
 import { PM_TOOLS } from "./constants/agents.js";
-import { LOCAL_ENV_SKILL_NAME, ENVIRONMENT_FILE, ENVIRONMENT_FOLDER } from "./constants/environment.js";
+import {
+  DEVOPS_AGENT_NAME,
+  DEVOPS_AGENT_TOOLS,
+  LOCAL_ENV_SKILL_NAME,
+  ENVIRONMENT_FILE,
+  ENVIRONMENT_FOLDER,
+} from "./constants/environment.js";
 import {
   AGENTS_FILE,
   BUILT_IN_REVIEW_LEVEL,
@@ -231,7 +237,7 @@ Turn a spec into working, tested code, and report honestly on each requirement.
 9. **Hand it to QA.** Test the change with the \`test-spec\` skill, in a separate agent if your tool can run one. QA reports each defect to you, the developer agent, as a bug to fix. For each defect, decide whether the code, the test or the spec is wrong. Fix wrong code with \`write-code\`, or a wrong test so it checks what the spec says, then run QA again. If the spec is wrong, stop and use the \`refine-spec\` skill with the user's agreement. Unless the spec is wrong, don't ask the user for approval or anything else between QA runs: fix the bugs, then run QA again, until it passes or the 3rd run fails. QA runs at most 3 times for a change, counting every run, and the count starts again only after the user replies. If the 3rd QA run still fails, stop: report the failures, save them as tasks (step 13), and show how to review it if the preview can start, instead of asking for approval.
 10. **Review the code.** Once QA passes, review the change with the \`${REVIEW_CODE_SKILL_NAME}\` skill, naming the files the change touched, in a separate agent if your tool can run one. Fix each \`blocking\` and \`should-fix\` finding with \`write-code\`, without changing behaviour the spec doesn't ask to change, or say in the report why you think it's wrong. If a finding shows the spec is wrong, stop and use the \`refine-spec\` skill with the user's agreement. Fix \`nit\` findings only if the user asks. After fixing, run QA again, then the review again. If the fixes need QA and the 3 QA runs are used up, stop: report the findings and the untested fixes, save the findings as tasks (step 13), and show how to review it if the preview can start, instead of asking for approval. The review runs at most 3 times for a change, counting every run, and the count starts again only after the user replies. If the 3rd review still has \`blocking\` or \`should-fix\` findings, stop: report them, save them as tasks (step 13), and show how to review it if the preview can start, instead of asking for approval. If your tool has the luseen MCP tools, report each review with \`review_report\`, with its verdict and findings by severity.
 11. **Update the spec.** Set each finished requirement's status to \`confirmed\`, and update its evidence to point to the code. Only do this for requirements that work.
-12. **Show how to review it.** Run each \`start\` command in \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\`, so the local environment includes this change, leave it running, and give the user a link, build or command to try. If the file doesn't exist, set it up with the \`local-env\` skill.
+12. **Show how to review it.** Run each \`start\` command in \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\`, so the local environment includes this change, leave it running, and give the user a link, build or command to try. If the file doesn't exist, set it up with the \`${DEVOPS_AGENT_NAME}\` agent, or with the \`${LOCAL_ENV_SKILL_NAME}\` skill if you can't run agents.
 13. **Report and ask for review,** using the format below, with the review findings fixed, disputed and left, and whether the agent's built-in code review ran. ${SAVE_FOR_LATER} Give the steps for each \`manual\` test case QA didn't run, so the user can test it by hand. Ask the user to approve the implementation or request changes. If they request changes, make them, run QA and the review again, show how to review it again, and ask again.
 14. **Ask to commit.** Once they approve the implementation, ask whether to commit. Only if they agree, commit the spec, code and tests for this change together, following the project's commit conventions and referencing the requirement IDs. Stage only files that belong to this change, and don't include secrets. State any test that failed or wasn't run, and any \`blocking\` or \`should-fix\` finding still open, before asking. If they decline, leave the changes uncommitted.
 
@@ -668,7 +674,7 @@ Any other reply, such as a question, isn't approval: answer it, and offer the op
 2. **Fix what fails.** QA reports each failed test case or unmet acceptance criterion as a bug to the developer agent, the one that implemented the change. For each bug, decide whether the code, the test or the spec is wrong. Fix wrong code with the \`write-code\` skill and send it back to QA. Fix a wrong test the same way, so it checks what the spec says. If the spec is wrong, go back to stage 2. Never weaken a test to get a pass. Unless the spec is wrong, don't ask the user for approval or anything else between QA runs: the developer fixes the bugs, then QA runs again, until it passes or the 3rd run fails. QA runs at most 3 times for a change, counting every run, whatever was fixed. If the 3rd QA run still fails, stop: report what fails, save it as tasks (step 4), show the preview if it can start, and don't ask for approval. The count starts again only after the user replies, such as approving a spec change or requesting a change.
 3. **Review the code.** Once QA passes, review the change with the \`${REVIEW_CODE_SKILL_NAME}\` skill, even if the spec didn't change, and name the files the change touched. If your tool can run a separate agent, run the review there. If you're reviewing for the agent that implemented the change, follow only the \`${REVIEW_CODE_SKILL_NAME}\` skill. Don't start this lifecycle, change the spec or stop at stage 2. Fix each \`blocking\` and \`should-fix\` finding with the \`write-code\` skill, without changing behaviour the spec doesn't ask to change, or say in the report why you think it's wrong. If a finding shows the spec is wrong, go back to stage 2. Report \`nit\` findings, and fix them only if the user asks. After fixing, run QA again, which counts toward its limit, then the review again. If the fixes need QA and the 3 QA runs are used up, stop: report the findings and the untested fixes, save the findings as tasks (step 4), show the preview if it can start, and don't ask for approval. The review runs at most 3 times for a change, counting every run, and the count starts again only after the user replies. If the 3rd review still has \`blocking\` or \`should-fix\` findings, stop: report them, save them as tasks (step 4), show the preview if it can start, and don't ask for approval.
 4. Report each requirement, the tests you ran and their real results, including the QA rounds, and the review: findings fixed, findings you disagreed with and why, \`nit\` findings and follow-ups left, and whether Claude Code's review ran. ${SAVE_FOR_LATER}
-5. **Show a preview. Don't ask for approval until you've done this.** Run each \`start\` command in \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\`, so the local environment includes this change, leave it running, and check it. A server you start yourself doesn't count. If the file doesn't exist, set it up with the \`local-env\` skill. Give the user the link, simulator build or command to try. If there's nothing to run, or it can't start, say why.
+5. **Show a preview. Don't ask for approval until you've done this.** Run each \`start\` command in \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\`, so the local environment includes this change, leave it running, and check it. A server you start yourself doesn't count. If the file doesn't exist, set it up with the \`${DEVOPS_AGENT_NAME}\` agent, or with the \`${LOCAL_ENV_SKILL_NAME}\` skill if you can't run agents. Give the user the link, simulator build or command to try. If there's nothing to run, or it can't start, say why.
 6. Ask the user to test it by hand, with steps for each \`manual\` test case QA didn't run. Ask the user to approve the implementation or request changes. If they request changes, make them, take them through QA and the review again, show the preview again, and ask again.
 
 **4. Ask to commit.** Once the user approves the implementation, run \`luseen tasks done <id>\` if it was a task, state any \`blocking\` or \`should-fix\` review finding that's still open, then ask whether to commit it. Only if they agree, commit the spec, code and tests for this change together, following the project's commit conventions and referencing the requirement IDs. Stage only files that belong to this change, and leave out review docs in \`${REVIEWS_FOLDER}/\` unless the user asks for them. Don't push unless asked. If they decline, leave the changes uncommitted.
@@ -689,6 +695,30 @@ metadata:
 Follow the project's \`${AGENTS_FILE}\` lifecycle for every code change, including UI code: spec approval, QA, code review and the preview.
 
 ${UI_DESIGN_SKILL.body.replaceAll("{{DOCS}}", docsPath)}`;
+  return withHash(unstamped, hash(unstamped));
+}
+
+/** FR-ENV-035: the devops agent's rules, then the `local-env` instructions. */
+export function devopsInstructions(docsPath: string): string {
+  const localEnv = AGENT_SKILLS.find((skill) => skill.name === LOCAL_ENV_SKILL_NAME);
+  if (localEnv === undefined) throw new Error("The local-env skill is missing.");
+  return `Follow the project's \`${AGENTS_FILE}\` lifecycle for every change to the project's files, such as dependencies, scripts, Docker or config files: spec approval, QA, code review and the preview. Never use \`sudo\`. Never commit or push. Never read \`.env\` or other secret files. Ask the user for what you can't install or know, such as Docker itself or a secret.
+
+${localEnv.body.replaceAll("{{DOCS}}", docsPath)}`;
+}
+
+/** FR-ENV-035, FR-ENV-036: the devops agent, stamped like a skill so an edited copy is kept. */
+export function renderDevopsAgent(docsPath: string, hash: (text: string) => string): string {
+  const unstamped = `---
+name: ${DEVOPS_AGENT_NAME}
+description: ${JSON.stringify(`${PRODUCT_NAME}'s DevOps engineer. Use it to set up, fix or explain the project's local environment for preview and tests: dependencies, services, scripts, config and ${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}.`)}
+tools: ${DEVOPS_AGENT_TOOLS.join(", ")}
+metadata:
+  ${GENERATED_MARK}
+  content-hash: ""
+---
+
+${devopsInstructions(docsPath)}`;
   return withHash(unstamped, hash(unstamped));
 }
 

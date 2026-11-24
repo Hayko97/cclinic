@@ -1,5 +1,12 @@
 /** Values for Git setup and history (FR-GIT-024). */
-import { LEGACY_TOOL_FOLDER_NAME, MANAGED_INSTRUCTION_FILES, SKILL_FOLDERS, TOOL_FOLDER_NAME } from "./paths.js";
+import {
+  LEGACY_TOOL_FOLDER_NAME,
+  MANAGED_INSTRUCTION_FILES,
+  PRODUCT_NAME,
+  SKILL_FOLDERS,
+  TASKS_DB_FILES,
+  TOOL_FOLDER_NAME,
+} from "./paths.js";
 import { MCP_CONFIG_FILE } from "./workflow.js";
 
 export const GIT_COMMAND = "git";
@@ -53,3 +60,14 @@ export const GIT_INSTALL_LINK = "https://git-scm.com/downloads";
 
 /** `git status --porcelain` puts two status letters and a space before each path. */
 export const PORCELAIN_PATH_START = 3;
+
+/** FR-AUTO-044: the one commit luseen makes on the user's branch, when asked to commit the project. */
+export const PROJECT_COMMIT_MESSAGE = "chore: commit the project for an automated run";
+/** FR-AUTO-045: the line in the project's .gitignore above the files luseen keeps out of Git. */
+export const LOCAL_FILES_HEADER = `# Local files, kept out of Git by ${PRODUCT_NAME}`;
+/** FR-AUTO-045: the lines `.luseen/.gitignore` holds: the task database, its SQLite side files and review docs. */
+export const TOOL_IGNORE_LINES: readonly string[] = [...TASKS_DB_FILES, "reviews/"];
+/** Claude Code's personal settings for a project, which aren't shared. */
+export const CLAUDE_LOCAL_SETTINGS_FILE = ".claude/settings.local.json";
+/** Example files that file-discovery skips as secrets, but that hold no secret and are meant to be committed. */
+export const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template"]);

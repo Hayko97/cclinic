@@ -134,7 +134,10 @@ onOpenPlan((target) => (typeof target === "string" ? openPlanSession(target) : o
 onPlan((target) => void openPlan(target));
 startClock();
 startAddTask();
-startJobs();
+startJobs((id) => {
+  showView("canvas");
+  openTask(id);
+});
 startCanvas();
 startFilters();
 // FR-GUI-052: a waiting item opens where it lives, from any screen.

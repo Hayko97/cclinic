@@ -166,7 +166,7 @@ luseen auto --roadmap 1 --dry-run   # checks everything, starts nothing
 luseen auto --roadmap 1             # agents build the remaining tasks
 ```
 
-Agents work on their own branches. Your branch is never touched and nothing is pushed. Read `.luseen/auto/<run-id>/report.md`, then merge `luseen/auto/<run-id>/run` yourself. Watch it live in `luseen gui`.
+Agents work from the last commit, so a project that isn't committed yet is offered one commit first, with secrets such as `.env` kept out of Git (`--commit` makes it without asking). Agents then work on their own branches. Your branch isn't touched again and nothing is pushed. Read `.luseen/auto/<run-id>/report.md`, then merge `luseen/auto/<run-id>/run` yourself. Watch it live in `luseen gui`.
 
 New idea later? `luseen plan --task`, or ask your agent for it.
 

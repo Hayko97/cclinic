@@ -1,6 +1,16 @@
 /** The `luseen auto` command: runs a whole roadmap with developer, PM and QA agents (spec: automated-mode). */
 import { randomUUID } from "node:crypto";
-import { openRunRepository, readRepositoryState, branchExists, missingFromHead } from "../adapters/git/run-branches.js";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { commitProject, previewProjectCommit } from "../adapters/git/commit-project.js";
+import type { GitOptions } from "../adapters/git/git-repository.js";
+import {
+  openRunRepository,
+  readRepositoryState,
+  branchExists,
+  findEarlierRuns,
+  missingFromHead,
+} from "../adapters/git/run-branches.js";
 import { savePlanLimits } from "../adapters/config/limits-store.js";
 import { claudeTranscriptPath, runAgent } from "../adapters/llm/agent-process.js";
 import { toJsonSchemaObject } from "../adapters/llm/retry.js";
@@ -12,13 +22,17 @@ import {
   createRunFiles,
   isRunFolderUsed,
   runFolder,
+  takeEarlierAnswers,
+  takeRunAnswer,
 } from "../adapters/storage/run-store.js";
 import { relativeDocsPath } from "../adapters/storage/skill-installer.js";
-import { openTaskStore } from "../adapters/storage/task-store.js";
-import { runAutomation, type AgentCall, type AutomationPorts } from "../application/automation.js";
+import { openTaskStore, type TaskStore } from "../adapters/storage/task-store.js";
+import { runAutomation, type AgentCall, type AutomationPorts, type RunTaskInput } from "../application/automation.js";
 import {
+  agentTools,
   createRunId,
   findRunCycle,
+  newTaskRun,
   notificationText,
   planRun,
   renderPlan,
@@ -28,21 +42,17 @@ import {
   selectRoadmapTasks,
   type AgentSession,
   type RunState,
-  type TaskContext,
+  type TaskPlace,
   type TaskRun,
+  type UserAnswer,
 } from "../core/automation.js";
-import {
-  AGENT_DENIED_TOOLS,
-  AUTO_REQUIRED_SKILLS,
-  READ_ONLY_TOOLS,
-  WORKTREE_AGENT_ALLOWED_TOOLS,
-  WRITING_TOOLS,
-} from "../core/constants/agents.js";
+import { AUTO_LIMITS, AUTO_REQUIRED_SKILLS } from "../core/constants/agents.js";
 import { MS_PER_MINUTE } from "../core/constants/limits.js";
 import { SKILL_FILE, SKILL_FOLDERS } from "../core/constants/paths.js";
-import { AgentCallError, CancelledError, UsageError } from "../core/errors.js";
+import { AgentCallError, CancelledError, UncommittedProjectError, UsageError } from "../core/errors.js";
+import { describeProjectCommit } from "../core/project-commit.js";
 import type { Effort, ModelChoice } from "../core/models.js";
-import type { Roadmap, RoadmapOverview, Task, TaskStatus } from "../core/tasks.js";
+import type { Roadmap, RoadmapOverview, Task } from "../core/tasks.js";
 import { requireClaudeCli } from "./agent-checks.js";
 import type { CommandContext } from "./command-context.js";
 import { resolveModelAndEffort } from "./generate-command.js";
@@ -56,35 +66,78 @@ export interface AutoOptions {
   readonly model?: string | true;
   readonly effort?: string | true;
   readonly timeoutMinutes: number;
+  /** FR-AUTO-056: failed attempts at one task before it needs the user. */
+  readonly maxAttempts?: number;
   readonly yes?: boolean;
   readonly json?: boolean;
   /** FR-AUTO-040: check and show the plan, then stop before anything starts. */
   readonly dryRun?: boolean;
+  /** FR-AUTO-043: commit the project first, without asking, when it isn't committed. */
+  readonly commit?: boolean;
 }
 
-/** FR-AUTO-003 */
-async function checkProject(target: string, context: CommandContext): Promise<void> {
-  await requireClaudeCli("luseen auto", context);
-  const options = { environment: context.environment };
-  const repository = await readRepositoryState(target, options);
-  if (!repository.isRepository) {
-    throw new UsageError(`${target} isn't a Git repository. Run "git init", and commit the project first.`);
-  }
-  if (!repository.hasCommit) throw new UsageError("The repository has no commits yet. Commit the project first.");
-  if (repository.hasTrackedChanges) {
-    throw new UsageError("The working tree has uncommitted changes to tracked files. Commit or stash them first.");
-  }
-  const [agentsFolder, claudeFolder] = SKILL_FOLDERS;
-  const missing: string[] = [];
-  for (const skill of AUTO_REQUIRED_SKILLS) {
-    const paths = [`${agentsFolder}/${skill}/${SKILL_FILE}`, `${claudeFolder}/${skill}/${SKILL_FILE}`];
-    if ((await missingFromHead(target, paths, options)).length === paths.length) missing.push(skill);
-  }
+/** FR-AUTO-003: skills with no SKILL.md in the project, which committing can't fix. */
+function requireSkillsInstalled(target: string): void {
+  const missing = AUTO_REQUIRED_SKILLS.filter((skill) =>
+    skillPaths(skill).every((file) => !existsSync(path.join(target, file))),
+  );
   if (missing.length > 0) {
     throw new UsageError(
-      `The luseen skills ${missing.join(", ")} aren't installed and committed. Agents work from the last commit, so run "luseen skills" and commit the result.`,
+      `The luseen skills ${missing.join(", ")} aren't installed. Agents work from the last commit, so run "luseen skills" and commit the result.`,
     );
   }
+}
+
+function skillPaths(skill: string): string[] {
+  return SKILL_FOLDERS.map((folder) => `${folder}/${skill}/${SKILL_FILE}`);
+}
+
+/** FR-AUTO-003, FR-AUTO-043: the first failed check that committing the project fixes, or undefined. */
+async function uncommittedProblem(target: string, options: GitOptions): Promise<string | undefined> {
+  const repository = await readRepositoryState(target, options);
+  if (!repository.isRepository) return `${target} isn't a Git repository.`;
+  if (!repository.hasCommit) return "The repository has no commits yet.";
+  if (repository.hasTrackedChanges) return "The working tree has uncommitted changes to tracked files.";
+  const missing: string[] = [];
+  for (const skill of AUTO_REQUIRED_SKILLS) {
+    const paths = skillPaths(skill);
+    if ((await missingFromHead(target, paths, options)).length === paths.length) missing.push(skill);
+  }
+  return missing.length === 0
+    ? undefined
+    : `The luseen skills ${missing.join(", ")} aren't committed, and agents work from the last commit.`;
+}
+
+/**
+ * FR-AUTO-043: once every other check has passed, commits the project when `--commit` says so or the user agrees in
+ * a terminal. A dry run never commits.
+ */
+async function commitIfAsked(
+  problem: string,
+  target: string,
+  options: AutoOptions,
+  context: CommandContext,
+): Promise<void> {
+  const refusal = `${problem} Commit the project first, or run again with --commit.`;
+  // FR-AUTO-040: a dry run is refused with the run's own message.
+  if (options.dryRun === true) throw new UncommittedProjectError(refusal);
+  if (options.commit !== true) {
+    if (!isInteractive() || options.yes === true) throw new UncommittedProjectError(refusal);
+    const preview = await previewProjectCommit(target, { environment: context.environment });
+    const count = `${preview.files.length} ${preview.files.length === 1 ? "file" : "files"}`;
+    context.reporter.notice(
+      [
+        problem,
+        `Committing the project would ${preview.needsRepository ? 'run "git init" and ' : ""}commit ${count}.`,
+        ...(preview.keptOut.length === 0 ? [] : [`It would keep these out of Git: ${preview.keptOut.join(", ")}.`]),
+      ].join("\n"),
+    );
+    if (!(await askToConfirm("Commit the project now?", false)))
+      throw new UncommittedProjectError(`${problem} Commit the project first.`);
+  }
+  context.reporter.info(describeProjectCommit(await commitProject(target, context.environment)));
+  const remaining = await uncommittedProblem(target, { environment: context.environment });
+  if (remaining !== undefined) throw new UsageError(`${remaining} Committing the project didn't fix it.`);
 }
 
 function tasksToRun(roadmap: Roadmap): number {
@@ -118,8 +171,8 @@ async function chooseRoadmap(given: number | undefined, overview: RoadmapOvervie
   return overview.roadmaps.find((roadmap) => roadmap.id === id) ?? (overview.roadmaps[0] as Roadmap);
 }
 
-function taskContexts(roadmap: Roadmap): Map<number, Omit<TaskContext, "task" | "docsPath">> {
-  const contexts = new Map<number, Omit<TaskContext, "task" | "docsPath">>();
+function taskContexts(roadmap: Roadmap): Map<number, TaskPlace> {
+  const contexts = new Map<number, TaskPlace>();
   for (const milestone of roadmap.milestones) {
     for (const task of milestone.tasks) {
       contexts.set(task.id, {
@@ -141,7 +194,6 @@ function agentRunner(settings: {
   saveSession: (session: AgentSession) => Promise<void>;
 }) {
   return async (call: AgentCall) => {
-    const isPm = call.role === "pm";
     // FR-AUTO-039: recorded before the agent starts, so a viewer can follow it while it works.
     const sessionId = randomUUID();
     const session: AgentSession = {
@@ -149,6 +201,7 @@ function agentRunner(settings: {
       taskId: call.taskId,
       role: call.role,
       step: call.step,
+      attempt: call.attempt,
       cwd: call.cwd,
       transcriptPath: claudeTranscriptPath(settings.context.environment, call.cwd, sessionId),
       startedAt: new Date().toISOString(),
@@ -171,9 +224,7 @@ function agentRunner(settings: {
           savePlanLimits(settings.context.environment, limits).catch(() => undefined);
         },
         ...(call.schema === undefined ? {} : { jsonSchema: toJsonSchemaObject(call.schema) }),
-        tools: isPm ? READ_ONLY_TOOLS : WRITING_TOOLS,
-        allowedTools: isPm ? READ_ONLY_TOOLS : WORKTREE_AGENT_ALLOWED_TOOLS,
-        deniedTools: AGENT_DENIED_TOOLS,
+        ...agentTools(call.role),
         environment: settings.context.environment,
         signal: settings.context.signal,
         timeoutMs: settings.timeoutMinutes * MS_PER_MINUTE,
@@ -192,27 +243,62 @@ function agentRunner(settings: {
       finalMessage: result.finalMessage,
       output: result.structuredOutput,
       limitReached: result.limitReached,
+      permissionDenials: result.permissionDenials,
+      transcriptPath: session.transcriptPath,
     };
   };
 }
 
-function taskList(target: string) {
+function taskList(target: string, roadmapId: number): AutomationPorts["tasks"] {
   const tool = projectPaths(target, undefined).tool;
+  const withStore = <T>(mode: "read" | "update", use: (store: TaskStore) => T, fallback: T): T => {
+    const store = openTaskStore(tool, mode);
+    try {
+      return store === undefined ? fallback : use(store);
+    } finally {
+      store?.close();
+    }
+  };
+  const requireStore = (): TaskStore => {
+    const store = openTaskStore(tool, "update");
+    if (store === undefined) throw new UsageError("The task database is gone, so the run can't change it.");
+    return store;
+  };
   return {
-    get: (id: number): Task | undefined => {
-      const store = openTaskStore(tool, "read");
+    get: (id) => withStore("read", (store) => store.getTask(id), undefined),
+    setStatus: (id, status) => {
+      withStore("update", (store) => store.setStatus(id, status), undefined);
+    },
+    listRoadmap: () =>
+      withStore(
+        "read",
+        (store) =>
+          readOverview(store)
+            .roadmaps.find((roadmap) => roadmap.id === roadmapId)
+            ?.milestones.flatMap((milestone) => milestone.tasks) ?? [],
+        [],
+      ),
+    // FR-AUTO-051, roadmap-planning FR-PLAN-016: the one way a task joins a milestone without luseen plan.
+    add: (input: RunTaskInput) => {
+      const store = requireStore();
       try {
-        return store?.getTask(id);
+        return store.addTask({
+          title: input.title,
+          description: input.description,
+          ...(input.spec === null ? {} : { spec: input.spec }),
+          ...(input.milestoneId === null ? {} : { milestoneId: input.milestoneId }),
+          origin: input.origin,
+        });
       } finally {
-        store?.close();
+        store.close();
       }
     },
-    setStatus: (id: number, status: TaskStatus): void => {
-      const store = openTaskStore(tool, "update");
+    addDependency: (taskId, dependsOnId) => {
+      const store = requireStore();
       try {
-        store?.setStatus(id, status);
+        store.addDependency(taskId, dependsOnId);
       } finally {
-        store?.close();
+        store.close();
       }
     },
   };
@@ -222,22 +308,16 @@ function initialRuns(
   runnable: readonly Task[],
   blockedBefore: ReadonlyMap<number, string>,
   all: readonly Task[],
+  answers: ReadonlyMap<number, UserAnswer>,
 ): TaskRun[] {
-  const base = (task: Task): Omit<TaskRun, "status" | "reason"> => ({
-    taskId: task.id,
-    title: task.title,
-    dependsOn: task.dependsOn,
-    branch: null,
-    rounds: { specReviews: 0, qaRuns: 0, implementationReviews: 0 },
-    costUsd: 0,
-    requirementIds: [],
-  });
   return [
-    ...runOrder(runnable).map((task) => ({ ...base(task), status: "waiting" as const, reason: null })),
-    ...[...blockedBefore].map(([id, reason]) => {
-      const task = all.find((item) => item.id === id) as Task;
-      return { ...base(task), status: "skipped" as const, reason };
+    ...runOrder(runnable).map((task) => {
+      const answer = answers.get(task.id);
+      return { ...newTaskRun(task, "waiting", null), answers: answer === undefined ? [] : [answer] };
     }),
+    ...[...blockedBefore].map(([id, reason]) =>
+      newTaskRun(all.find((item) => item.id === id) as Task, "skipped", reason),
+    ),
   ];
 }
 
@@ -252,12 +332,14 @@ function summary(state: RunState, reportFile: string): string {
   ].join("\n");
 }
 
-/** Returns the exit code: 0 when every task is done, otherwise 1 (FR-AUTO-030). */
+/** Returns the exit code: 0 when every task is done, otherwise 1, as for `needs-you` (FR-AUTO-030). */
 export async function runAutoCommand(options: AutoOptions, context: CommandContext): Promise<number> {
   const target = await projectFolder(options.dir);
   const paths = projectPaths(target, undefined);
   await checkNoRunGoing(target);
-  await checkProject(target, context);
+  await requireClaudeCli("luseen auto", context);
+  requireSkillsInstalled(target);
+  const problem = await uncommittedProblem(target, { environment: context.environment });
 
   const store = openTaskStore(paths.tool, "read");
   const overview = readOverview(store);
@@ -275,6 +357,7 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
       `The tasks depend on each other in a cycle: ${[...cycle, cycle[0]].map((id) => `#${String(id)}`).join(" -> ")}. Fix it with luseen tasks undepend.`,
     );
   }
+  if (problem !== undefined) await commitIfAsked(problem, target, options, context);
   const { runnable, blockedBefore } = planRun(selected, allTasks);
   const runId = createRunId(new Date(), (id) => isRunFolderUsed(target, id));
   const runBranch = runBranchName(runId);
@@ -283,6 +366,7 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
   }
 
   const ordered = runOrder(runnable);
+  const earlierRuns = await findEarlierRuns(target, { environment: context.environment });
   const plan = renderPlan({
     roadmap,
     runnable: ordered,
@@ -290,6 +374,8 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
     inProgress,
     runBranch,
     developers: options.developers,
+    earlierRuns,
+    maxAttempts: options.maxAttempts ?? AUTO_LIMITS.attempts.default,
   });
   if (options.dryRun === true) {
     // The model and reasoning are checked as the run checks them, but no menu opens.
@@ -348,9 +434,16 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
       model,
       effort,
       timeoutMinutes: options.timeoutMinutes,
+      maxAttempts: options.maxAttempts ?? AUTO_LIMITS.attempts.default,
       limitResetsAt: null,
-      tasks: initialRuns(runnable, blockedBefore, allTasks),
+      tasks: initialRuns(
+        runnable,
+        blockedBefore,
+        allTasks,
+        await takeEarlierAnswers(target, new Set(runnable.map((task) => task.id))),
+      ),
       skippedInProgress: inProgress.map((task) => ({ taskId: task.id, title: task.title })),
+      earlierRuns: earlierRuns.map((run) => ({ ...run, result: "waiting", reason: null })),
     };
     context.reporter.info(`Started run ${runId} on branch ${runBranch}. Progress is in ${folder}.`);
     const ports: AutomationPorts = {
@@ -362,7 +455,13 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
         context,
         saveSession: files.saveSession,
       }),
-      tasks: taskList(target),
+      tasks: taskList(target, roadmap.id),
+      takeAnswer: (taskId) => takeRunAnswer(folder, taskId),
+      pause: (ms) =>
+        new Promise((resolve) => {
+          // Unreferenced, so a pause left waiting doesn't keep the process alive after the run.
+          setTimeout(resolve, ms).unref();
+        }),
       saveState: files.saveState,
       saveLog: files.saveLog,
       now: () => new Date(),
@@ -375,6 +474,7 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
           state,
           contexts: taskContexts(roadmap),
           doneBefore: new Set(allTasks.filter((task) => task.status === "done").map((task) => task.id)),
+          earlierRuns,
         },
         ports,
       );
@@ -399,12 +499,15 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
           runBranch: state.runBranch,
           report: reportFile,
           ...(state.outcome === "limit-reached" ? { limitResetsAt: state.limitResetsAt } : {}),
-          tasks: state.tasks.map(({ taskId, title, status, branch, reason }) => ({
+          tasks: state.tasks.map(({ taskId, title, status, branch, reason, attempt, question, waitingFor }) => ({
             taskId,
             title,
             status,
             branch,
             reason,
+            attempt,
+            question,
+            waitingFor,
           })),
         }),
       );

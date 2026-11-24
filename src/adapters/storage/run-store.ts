@@ -1,11 +1,20 @@
 /** The files of an automated run in `.luseen/auto/<run-id>`, and the lock that allows one run at a time. */
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { agentSessionSchema, type AgentSession, type RunFiles, type RunState } from "../../core/automation.js";
+import { z } from "zod";
 import {
+  agentSessionSchema,
+  type AgentSession,
+  type RunFiles,
+  type RunState,
+  type UserAnswer,
+} from "../../core/automation.js";
+import {
+  ANSWER_MAX_CHARS,
   AUTO_FOLDER,
   AUTO_LOCK_FILE,
+  RUN_ANSWERS_FOLDER,
   RUN_LOGS_FOLDER,
   RUN_ID_PATTERN,
   RUN_ID_TIME_LENGTH,
@@ -87,6 +96,33 @@ export async function readRunState(target: string, runId?: string): Promise<RunS
     if (text !== undefined) return parseRunState(text, id);
   }
   return undefined;
+}
+
+/**
+ * FR-AUTO-049, FR-AUTO-050: takes the answers the user gave, after a run ended, to its questions for these tasks, from
+ * every earlier run, newest first, whatever the run's outcome. A task's newest answer wins and its older ones are dropped; answers for other
+ * tasks are left for the run that takes them (code review run 1).
+ */
+export async function takeEarlierAnswers(
+  target: string,
+  taskIds: ReadonlySet<number>,
+): Promise<Map<number, UserAnswer>> {
+  const answers = new Map<number, UserAnswer>();
+  // No runs yet means no answers.
+  const ids = (await readdir(autoFolder(target)).catch(() => [])).sort().reverse();
+  for (const id of ids) {
+    // A run whose state can't be read has no questions to take answers for.
+    const state = await readRunState(target, id).catch(() => undefined);
+    for (const run of state?.tasks ?? []) {
+      if (run.status !== "needs-you" || !taskIds.has(run.taskId)) continue;
+      // An older answer is taken too, and dropped, so a later Continue never gives it to a newer question (QA run 4, DEF-5).
+      const answer = await takeRunAnswer(runFolder(target, id), run.taskId);
+      if (answer !== undefined && !answers.has(run.taskId)) {
+        answers.set(run.taskId, { question: run.question ?? "", answer, afterAttempt: 0 });
+      }
+    }
+  }
+  return answers;
 }
 
 /** The ID of the live run working on this task, if any (FR-MCP-012). */
@@ -215,6 +251,56 @@ export function createRunFiles(folder: string) {
       return file;
     },
   };
+}
+
+function answerFile(folder: string, taskId: number): string {
+  return path.join(folder, RUN_ANSWERS_FOLDER, `task-${taskId}.json`);
+}
+
+/**
+ * FR-AUTO-050: saves the user's answer to a task's question in a run's folder, where the run, or the next run that
+ * continues it (FR-AUTO-049), takes it. The task must be waiting for the user in that run.
+ */
+export async function saveRunAnswer(target: string, runId: string, taskId: number, answer: string): Promise<void> {
+  const state = RUN_ID_PATTERN.test(runId) ? await readRunState(target, runId) : undefined;
+  if (state === undefined) throw new UsageError(`Automated run ${runId} doesn't exist.`);
+  if (!state.tasks.some((task) => task.taskId === taskId && task.status === "needs-you")) {
+    throw new UsageError(`Task ${taskId} isn't waiting for your answer in run ${runId}.`);
+  }
+  const text = answer.trim();
+  if (text === "" || text.length > ANSWER_MAX_CHARS) {
+    throw new UsageError(`An answer needs 1 to ${ANSWER_MAX_CHARS} characters.`);
+  }
+  const file = answerFile(runFolder(target, runId), taskId);
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.tmp`;
+  await writeFile(temporary, `${JSON.stringify({ answer: text })}\n`);
+  await rename(temporary, file);
+}
+
+const savedAnswerSchema = z.object({ answer: z.string().min(1).max(ANSWER_MAX_CHARS) });
+
+/** FR-AUTO-050: the answer saved for a task in a run's folder, removed so it's taken once. Undefined when none. */
+export async function takeRunAnswer(folder: string, taskId: number): Promise<string | undefined> {
+  const file = answerFile(folder, taskId);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    // No answer saved yet. Any other error, such as a permission problem, is the user's to see.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  await rm(file, { force: true });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // A half-written or hand-edited file holds no answer the run can use.
+    return undefined;
+  }
+  const answer = savedAnswerSchema.safeParse(parsed);
+  return answer.success ? answer.data.answer : undefined;
 }
 
 /** The newest part of a saved file, so one huge log can't fill the page (FR-GUI-032). */

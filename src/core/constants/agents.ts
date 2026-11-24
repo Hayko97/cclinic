@@ -1,5 +1,6 @@
 /** Values for the PM, developer and QA agents (specs: roadmap-planning, automated-mode). */
-import { BUILD_COMMANDS, SECRET_FILES } from "./environment.js";
+import { SECRET_EXTENSIONS, SECRET_FOLDERS, SECRET_NAMES } from "./discovery.js";
+import { SECRET_FILES } from "./environment.js";
 import { TOOL_FOLDER_NAME } from "./paths.js";
 
 export const READ_ONLY_TOOLS: readonly string[] = ["Read", "Glob", "Grep"];
@@ -15,12 +16,139 @@ export const AGENT_DENIED_TOOLS: readonly string[] = [
   ...SECRET_FILES.map((file) => `Read(**/${file})`),
 ];
 
-/** Developer and QA agents build and test the project, and write only inside their worktree (FR-AUTO-017). */
+/** FR-AUTO-017: Git commands that change the repository or its settings. Read-only ones, such as `git diff`, are allowed. */
+export const REPOSITORY_CHANGING_GIT_COMMANDS: readonly string[] = [
+  "commit",
+  "push",
+  "reset",
+  "checkout",
+  "switch",
+  "merge",
+  "rebase",
+  "stash",
+  "worktree",
+  "clean",
+  "tag",
+  "remote",
+  "config",
+  // Code review run 1: everything else that moves refs, rewrites history or fetches: refs are shared with the user's
+  // own repository, so `git update-ref refs/heads/main` from a worktree would move the user's branch.
+  "pull",
+  "fetch",
+  "cherry-pick",
+  "revert",
+  "am",
+  "update-ref",
+  "symbolic-ref",
+  "commit-tree",
+  "replace",
+  "notes",
+  "submodule",
+  "filter-branch",
+  "filter-repo",
+  "reflog",
+  "gc",
+  "prune",
+  "update-index",
+  "read-tree",
+  // QA run 4: these move HEAD, or change the repository's settings or hooks.
+  "bisect",
+  "init",
+  "sparse-checkout",
+  "lfs",
+  "maintenance",
+  "fast-import",
+];
+
+/**
+ * FR-AUTO-017: `git branch` with one option or name lists branches, such as `git branch -a` or `--show-current`, or
+ * creates one. Two or more arguments, as every delete, rename, copy, move or tracking form takes (`-vD x`, `--del x`,
+ * `-m a b`), are denied, and so are the one-argument forms that change settings (QA of FR-AUTO-017, DEF-1).
+ */
+/** Short options that change a branch or its settings, which Git also takes with the value attached (`-umain`). */
+const BRANCH_CHANGING_LETTERS = ["u", "m", "M", "c", "C", "d", "D", "f"];
+/** Listing options a changing one can be bundled after, such as `-vumain`. */
+const BRANCH_LISTING_LETTERS = ["a", "r", "v", "q", "l"];
+const BRANCH_BUNDLES: readonly string[] = [
+  "",
+  ...BRANCH_LISTING_LETTERS,
+  ...BRANCH_LISTING_LETTERS.flatMap((first) => BRANCH_LISTING_LETTERS.map((second) => first + second)),
+];
+const BRANCH_CHANGING_RULES: readonly string[] = [
+  "Bash(git branch * *)",
+  "Bash(git branch --u*)",
+  "Bash(git branch --se*)",
+  "Bash(git branch --e*)",
+  ...BRANCH_BUNDLES.flatMap((bundle) =>
+    BRANCH_CHANGING_LETTERS.map((letter) => `Bash(git branch -${bundle}${letter}*)`),
+  ),
+];
+
+/**
+ * `.env` files that hold secrets, beyond SECRET_FILES. Templates such as `.env.example` aren't secrets, and deny rules
+ * can't make an exception, so the names are listed (QA run 4, DEF-3).
+ */
+const MORE_ENV_SECRET_FILES: readonly string[] = [
+  ".env.dev",
+  ".env.prod",
+  ".env.stage",
+  ".env.qa",
+  ".env.ci",
+  ".env.development.local",
+  ".env.production.local",
+  ".env.test.local",
+  ".env.staging.local",
+];
+const ENV_SECRET_FILES: readonly string[] = [
+  ...SECRET_FILES.filter((file) => file.startsWith(".env")),
+  ...MORE_ENV_SECRET_FILES,
+];
+/** Secret file names a shell command can name. A bare word such as `credentials` would deny ordinary searches. */
+const SHELL_SECRET_NAMES: readonly string[] = [...SECRET_NAMES].filter((name) => /[._]/.test(name));
+/**
+ * What may come before a secret file's name in a command, so it starts a path: a space, a folder, a quote, `=` or `<`.
+ * Not a letter, so `grep process.env src` isn't denied (code review run 2).
+ */
+const BEFORE_SECRET_NAME: readonly string[] = [" ", "/", "=", "<", '"', "'"];
+/** What may follow a secret file's name in a command: nothing, arguments, a quote or a redirection. */
+const AFTER_SECRET_NAME: readonly string[] = ["", " *", ">*", '"*', "'*"];
+/**
+ * A secret extension ends a file name, so it can't be anchored like a name, and `jq '.key' a.json` must still run: a
+ * command is denied only when the name ends it or a redirection follows.
+ */
+const AFTER_SECRET_EXTENSION: readonly string[] = ["", ">*"];
+
+/**
+ * FR-AUTO-017: what every automated-run agent is denied. A command naming a secret file by any path, such as
+ * `cat ./.env` or `cat ~/.ssh/id_rsa`, is denied, and one naming a template, such as `cat .env.example`, isn't. A rule
+ * ending in ` *` matches the command with arguments, so each command is also denied bare. Git's options before the
+ * command, such as `-C`, `-c` and `--git-dir`, would let a command name another repository or setting, so they're
+ * denied too.
+ */
+export const AUTO_AGENT_DENIED_TOOLS: readonly string[] = [
+  ...REPOSITORY_CHANGING_GIT_COMMANDS.flatMap((command) => [`Bash(git ${command})`, `Bash(git ${command} *)`]),
+  ...BRANCH_CHANGING_RULES,
+  "Bash(git -*)",
+  "Bash(sudo)",
+  "Bash(sudo *)",
+  ...[...ENV_SECRET_FILES, ...SHELL_SECRET_NAMES].flatMap((name) =>
+    BEFORE_SECRET_NAME.flatMap((before) => AFTER_SECRET_NAME.map((after) => `Bash(*${before}${name}${after})`)),
+  ),
+  ...[...SECRET_EXTENSIONS].flatMap((extension) =>
+    AFTER_SECRET_EXTENSION.map((after) => `Bash(*.${extension}${after})`),
+  ),
+  ...[...SECRET_FOLDERS].map((folder) => `Bash(*${folder}/*)`),
+  ...[...ENV_SECRET_FILES, ...SECRET_NAMES].map((file) => `Read(**/${file})`),
+  ...[...SECRET_EXTENSIONS].map((extension) => `Read(**/*.${extension})`),
+  ...[...SECRET_FOLDERS].flatMap((folder) => [`Read(**/${folder}/**)`, `Read(~/${folder}/**)`]),
+];
+
+/** FR-AUTO-017: developer, DevOps, QA and reviewer agents run any other command, and write only in their worktree. */
 export const WORKTREE_AGENT_ALLOWED_TOOLS: readonly string[] = [
   ...READ_ONLY_TOOLS,
   "Write(./**)",
   "Edit(./**)",
-  ...BUILD_COMMANDS.map((command) => `Bash(${command} *)`),
+  "Bash",
 ];
 
 /** FR-PLAN-007, FR-PLAN-008, FR-PLAN-010, FR-PLAN-015. The limits are estimates, recorded as open questions. */
@@ -81,9 +209,35 @@ export const BRIEF_SECTIONS: readonly string[] = [
 
 export const AUTO_LIMITS = {
   developers: { minimum: 1, maximum: 8, default: 2 },
-  /** FR-AUTO-024: PM spec reviews, QA runs and PM implementation reviews, each per task. */
+  /** FR-AUTO-056: failed attempts at one task in a run before it needs the user. */
+  attempts: { minimum: 1, maximum: 50, default: 8 },
+  /** FR-AUTO-024: PM spec reviews, QA runs and PM implementation reviews, each per attempt at a task. */
   roundsPerStage: 3,
+  /** FR-AUTO-023: how often in a row a step whose agent couldn't do its work is run again without counting. */
+  stepReruns: 3,
+  /** FR-AUTO-048: how often a diagnosis that failed or wasn't valid is run again. */
+  diagnosisReruns: 3,
+  /** FR-AUTO-051: how often a PM reply that wasn't valid is asked again. */
+  missingWorkReruns: 3,
+  /** FR-AUTO-055: diagnoses in a row at the same step caused by luseen itself that make the task a luseen problem. */
+  sameCauseInARow: 3,
+  /** FR-AUTO-054: attempts at integrating one earlier run before it's left out. */
+  integrationAttempts: 3,
+  /** FR-AUTO-051: tasks the PM may add for one failing task in a run, and for a task the PM itself added. */
+  addedTasksPerTask: 3,
+  addedTasksPerAddedTask: 1,
 } as const;
+
+/** FR-AUTO-048, FR-AUTO-050: the most of a reason, diagnosis field or question a run saves; a longer one is cut. */
+export const AUTO_REASON_MAX_CHARS = 2_000;
+/** FR-AUTO-048: the most of one step log the diagnosis is given; a longer one is given its newest part. */
+export const DIAGNOSIS_LOG_MAX_CHARS = 20_000;
+/** FR-AUTO-050: how often a run checks for the user's answers while a task waits for one. */
+export const ANSWER_POLL_MS = 2_000;
+/** FR-AUTO-050: the longest answer a user may give a waiting task. */
+export const ANSWER_MAX_CHARS = 4_000;
+/** FR-AUTO-050: one file per answered task in a run's folder, read and removed by the run. */
+export const RUN_ANSWERS_FOLDER = "answers";
 
 export const AUTO_FOLDER = `${TOOL_FOLDER_NAME}/auto`;
 export const AUTO_BRANCH_PREFIX = "luseen/auto";

@@ -163,6 +163,8 @@ function taskLabel(task) {
 /** FR-GUI-068: what a task card shows. */
 function taskCard(task) {
   const live = liveAgents(task);
+  const question = task.run?.status === "needs-you" ? task.run.question : null;
+  const waitingFor = task.run?.status === "waiting" ? task.run.waitingFor : null;
   return element(
     "div",
     {
@@ -182,15 +184,21 @@ function taskCard(task) {
       task.needsYou ? badge("Needs you", "needs-you") : null,
     ),
     element("div", { className: "card-title" }, task.title),
-    task.description === null || task.description === ""
-      ? null
-      : element("div", { className: "card-description" }, task.description),
+    // FR-GUI-092: a task that needs the user shows its question in place of its description.
+    question === null
+      ? task.description === null || task.description === ""
+        ? null
+        : element("div", { className: "card-description" }, task.description)
+      : element("div", { className: "card-description card-question" }, question),
     element(
       "div",
       { className: "card-meta" },
+      task.role === "devops" ? badge(ROLE_LABELS.devops, "agent role-devops") : null,
+      task.addedForTask === null ? null : element("span", { className: "added-for" }, `For #${task.addedForTask}`),
       task.spec === null ? null : element("span", { className: "spec" }, task.spec),
       task.step === null ? null : element("span", { className: "card-step" }, task.step),
-      task.waitingOn.length === 0
+      waitingFor === null ? null : element("span", { className: "waiting" }, `Waiting for #${waitingFor}`),
+      task.waitingOn.length === 0 || waitingFor !== null
         ? null
         : element("span", { className: "waiting" }, `Waiting on ${task.waitingOn.map((id) => `#${id}`).join(", ")}`),
     ),

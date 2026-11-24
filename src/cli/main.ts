@@ -14,6 +14,7 @@ import {
   RESUME_HINT,
   LlmError,
   TaskDatabaseError,
+  UncommittedProjectError,
   UsageError,
   ValidationFailedError,
 } from "../core/errors.js";
@@ -266,8 +267,12 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
     .option("-m, --model [value]", "model for every agent. With no value, opens a menu")
     .option("--effort [value]", "reasoning level for every agent. With no value, opens a menu")
     .option(...limitOption("--timeout-minutes <n>", "time limit for each agent call", LIMITS.timeoutMinutes))
+    .option(
+      ...limitOption("--max-attempts <n>", "failed attempts at one task before it asks you", AUTO_LIMITS.attempts),
+    )
     .option("-y, --yes", "skip the confirmation prompt")
     .option("--dry-run", "check everything and show the plan, without starting the run")
+    .option("--commit", "commit the project first without asking, when it isn't committed")
     .option("--json", "print the result as JSON")
     .addHelpText("after", commandHelp("luseen auto", "luseen auto --roadmap 1 --developers 3 --yes"))
     .action(async (options: AutoOptions) => {
@@ -384,6 +389,7 @@ function reportFailure(error: unknown, code: number, isJson: boolean, reporter: 
         errorType: error instanceof Error ? error.name : "Error",
         message: `${message}${hint}`,
         ...(problems.length === 0 ? {} : { problems }),
+        ...(error instanceof UncommittedProjectError ? { fix: error.fix } : {}),
       }),
     );
   }

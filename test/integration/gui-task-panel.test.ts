@@ -132,6 +132,13 @@ function withRun(root: string, home: string, transcript: readonly unknown[]): vo
       costUsd: 0.75,
       reason: null,
       requirementIds: [],
+      role: "developer",
+      attempt: 1,
+      attempts: [],
+      question: null,
+      answers: [],
+      waitingFor: null,
+      addedForTask: null,
     })),
     skippedInProgress: [],
   };

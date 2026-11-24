@@ -44,15 +44,16 @@ luseen auto --roadmap 1
 
 ### Options
 
-| Option                     | Meaning                                           | Default        |
-| -------------------------- | ------------------------------------------------- | -------------- |
-| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only) | menu           |
-| `--developers <n>`         | Tasks worked on at the same time, 1 to 8          | 2              |
-| `-m, --model` / `--effort` | Model and effort for every agent                  | Claude's own   |
-| `--timeout-minutes <n>`    | Time limit for each agent call                    | 30             |
-| `-y, --yes`                | Skip the confirmation (needed with no TTY)        |                |
-| `--json`                   | Print one JSON result on stdout                   |                |
-| `-C, --dir <path>`         | Run on another project                            | current folder |
+| Option                     | Meaning                                               | Default        |
+| -------------------------- | ----------------------------------------------------- | -------------- |
+| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only)     | menu           |
+| `--developers <n>`         | Tasks worked on at the same time, 1 to 8              | 2              |
+| `-m, --model` / `--effort` | Model and effort for every agent                      | Claude's own   |
+| `--timeout-minutes <n>`    | Time limit for each agent call                        | 30             |
+| `--max-attempts <n>`       | Failed attempts at a task before it asks you, 1 to 50 | 8              |
+| `-y, --yes`                | Skip the confirmation (needed with no TTY)            |                |
+| `--json`                   | Print one JSON result on stdout                       |                |
+| `-C, --dir <path>`         | Run on another project                                | current folder |
 
 ---
 
@@ -115,8 +116,10 @@ Won't run:
 | **Developer**    | `claude -p` in the task's worktree            | Writes the spec, then the code and tests; fixes what QA or the PM reports                                               |
 | **PM**           | A separate `claude -p`, read-only             | Approves or sends back the spec, then the finished work                                                                 |
 | **QA**           | A separate `claude -p` in the task's worktree | Tests the change against the spec with `test-spec`, including end-to-end tests                                          |
+| **DevOps**       | `claude -p` in a DevOps task's worktree       | Sets up what the project needs to build, test and run, following `local-env`, in place of the developer                 |
+| **Diagnosis**    | A separate `claude -p`, read-only             | Finds why a failed attempt failed, with evidence from its logs, and says how to fix it                                  |
 
-Every agent runs with `--permission-mode dontAsk`, `--safe-mode` and its own `--session-id`, recorded in `.luseen/auto/<run-id>/sessions/`, so `luseen gui` can show each agent's transcript live. No agent may run `git` or `sudo`, or read `.env` and other secret files. The PM can only read files (Read, Glob, Grep). Only luseen commits.
+Every agent runs with `--permission-mode dontAsk`, `--safe-mode` and its own `--session-id`, recorded in `.luseen/auto/<run-id>/sessions/`, so `luseen gui` can show each agent's transcript live. Developer, DevOps and QA agents may run any shell command in their worktree, including chained and piped commands and read-only Git such as `git status` and `git diff`, and write only inside it. No agent may run a Git command that changes the repository or its settings (such as `commit`, `push`, `reset`, `checkout` or `branch`), run `sudo`, or read `.env` and other secret files. The PM and the diagnosis can only read files (Read, Glob, Grep). Only luseen commits.
 
 ---
 
@@ -142,9 +145,9 @@ flowchart TD
 
 - Code is never written before the PM approves the spec.
 - The commit message is `#<id> <title>`, followed by the requirement IDs the PM reported.
-- A PM or QA reply that isn't a valid verdict, or an agent that fails or times out, counts as a rejected round. An agent stopped by Claude's usage limit doesn't.
+- A step whose agent couldn't do its work (it crashed, timed out, gave no valid verdict, or Claude Code denied it a command) runs again without counting a round, up to 3 times in a row. After that it counts as a rejected round, with the reason and any denied commands saved. An agent stopped by Claude's usage limit never counts.
 
-### Limits per task
+### Limits per attempt
 
 | Stage                    | Max rounds |
 | ------------------------ | ---------- |
@@ -152,7 +155,26 @@ flowchart TD
 | QA run                   | 3          |
 | PM implementation review | 3          |
 
-When a limit is reached without approval or a pass, the task becomes `blocked`, with the last feedback or failures as the reason.
+When a limit is reached without approval or a pass, or the merge conflicts, the attempt fails.
+
+### When an attempt fails
+
+```mermaid
+flowchart TD
+    F([Attempt fails]) --> W[Work kept as a WIP commit<br/>on the attempt's branch]
+    W --> D{Diagnosis: why?}
+    D -- environment or dependency --> PM[PM adds a DevOps or developer task<br/>to the milestone, or names an existing one]
+    PM --> Wait[Task waits for it] --> N
+    D -- spec, implementation, tests, permissions --> N[New attempt from the run branch,<br/>on .../task-N-attempt-K, fix first]
+    D -- the attempt limit, 8 by default, is reached --> U([Needs you: blocked, with a question])
+    D -- luseen's own limits 3 times in a row --> L([Blocked as a luseen problem, nothing asked])
+```
+
+- The diagnosis gets the attempt's step logs, its agents' transcripts, the denied commands, the diff and the spec, and returns the cause, the evidence quoted from the logs, and the fix. It's saved, redacted and cut to 2,000 characters, in `run.json`, its log and the report.
+- Each new attempt's developer gets every earlier diagnosis, and does the latest fix first. A `spec` cause goes through the PM's spec review again.
+- A task is attempted up to `--max-attempts` times (8 by default), whatever the causes: the same cause again, a diagnosis that says it needs you, no valid diagnosis, or a PM that can't add the missing work all lead to a new attempt. Only at the limit does it ask you. A missing secret or an open decision gets a placeholder, a mock or the most reasonable choice meanwhile.
+- When luseen's own settings or limits stop it 3 times in a row at the same step, it's `blocked` as a luseen problem, and you're asked nothing, since you can't change luseen.
+- The PM may add at most 3 tasks for a failing task in a run, and 1 more for a task it added. Added tasks are marked as added by the run, for that task, in `tasks.db`.
 
 ---
 
@@ -174,16 +196,16 @@ gantt
 
 Each task branches from the run branch's tip **when it starts**, so it already contains the work of the tasks it depends on. Merges into the run branch happen one at a time.
 
-### When a task is blocked
+### When a task needs you
 
 ```mermaid
 flowchart LR
-    T1[#1 blocked] -.-> T2[#2 depends on #1<br/>skipped]
-    T2 -.-> T3[#3 depends on #2<br/>skipped]
+    T1[#1 needs you] -.-> T2[#2 depends on #1<br/>waiting]
+    T2 -.-> T3[#3 depends on #2<br/>waiting]
     T4[#4 independent] --> Ok([keeps running])
 ```
 
-Everything that depends on a blocked task, directly or not, is skipped and reported as blocked by it. Other tasks carry on.
+A task needs you only after it has failed `--max-attempts` attempts (8 by default). It's `blocked` in `tasks.db`, with its question in `run.json`. Everything that depends on it, directly or not, waits for it and is reported as waiting, not failed. Other tasks carry on. When you answer while the run is going, the task gets a new attempt with your answer. The answer is saved as `.luseen/auto/<run-id>/answers/task-<id>.json`; an answer saved after the run ended is used by the next run, which continues it.
 
 ---
 
@@ -219,11 +241,15 @@ gitGraph
 
 ### Merge conflicts
 
-If a task branch conflicts with the run branch, luseen aborts the merge, leaves the run branch as it was, keeps the task branch, and blocks the task with the conflicting files as the reason. Agents never resolve conflicts.
+If a task branch conflicts with the run branch, luseen aborts the merge, leaves the run branch as it was, keeps the task branch, and fails the attempt with the conflicting files as the reason.
+
+### Earlier runs
+
+Before any task starts, luseen merges the branches of earlier runs that `HEAD` doesn't have, oldest first, so a run always builds on what earlier runs made, even if you didn't merge them. When one conflicts, a developer agent resolves the conflicts in its own worktree, keeping both sides, QA runs the checks, and luseen commits the merge. After 3 failed attempts, that earlier run is left out, with the reason in the report, and the run goes on.
 
 ### Unfinished work
 
-A blocked or stopped task keeps its work on its task branch, in a commit marked `(WIP)`. Its worktree is removed. Unapproved work never reaches the run branch.
+A failed attempt, or a stopped task, keeps its work on its own task branch, in a commit marked `(WIP)`. Its worktree is removed. Unapproved work never reaches the run branch.
 
 ---
 
@@ -263,8 +289,9 @@ stateDiagram-v2
     open --> in_progress: task starts
     blocked --> in_progress: next run
     in_progress --> done: merged into run branch
-    in_progress --> blocked: round limit reached, conflict, or blocked dependency
-    in_progress --> open: usage limit reached or interrupted
+    in_progress --> blocked: needs your answer
+    blocked --> in_progress: answered during the run
+    in_progress --> open: waits for an added task, usage limit reached, or interrupted
 ```
 
 ### Outcome, exit code and notification
@@ -272,7 +299,8 @@ stateDiagram-v2
 | Outcome         | When                                  | Exit code |
 | --------------- | ------------------------------------- | --------- |
 | `completed`     | Every selected task is `done`         | 0         |
-| `partial`       | Some tasks are blocked                | 1         |
+| `partial`       | Some tasks are blocked or skipped     | 1         |
+| `needs-you`     | Some tasks wait for your answer       | 1         |
 | `limit-reached` | Claude's plan usage limit was reached | 1         |
 | `interrupted`   | Ctrl+C or SIGTERM                     | 130 / 143 |
 | —               | A usage or precondition error         | 2         |
@@ -285,8 +313,10 @@ With `--json`, stdout is one JSON document with the outcome, the run branch, the
 
 `.luseen/auto/<run-id>/report.md` lists:
 
+- first, a "Needs you" section, when tasks wait for you: each with its question, the diagnoses that led to it, its attempts, its latest branch, its logs folder, and the tasks waiting for it;
 - the roadmap, run branch and outcome;
-- each task with its result, branch and rounds;
+- each task with its result, attempts, branch and rounds;
+- every failed attempt with its diagnosis, and any command luseen's own settings wrongly denied;
 - why each blocked task stopped;
 - for `limit-reached`, when Claude's usage limit resets;
 - tasks skipped because they were `in-progress`;
@@ -350,6 +380,6 @@ flowchart LR
 - Only the PM agent creates roadmaps, and auto mode only runs roadmaps.
 - No spec is implemented before the PM approves it, and no task is merged before QA passes and the PM approves.
 - Only luseen commits and merges, and only on `luseen/auto/<run-id>/` branches. Nothing is pushed.
-- Each stage gets at most 3 rounds, then the task is blocked.
+- Each stage gets at most 3 rounds per attempt. A failed attempt is diagnosed, and the next one acts on the diagnosis; a task stops only to ask you something an agent can't answer.
 - Claude's usage limit stops a run cleanly, and you continue it once the limit resets.
 - You decide what gets merged into your branch.

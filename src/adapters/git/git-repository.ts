@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  CLAUDE_LOCAL_SETTINGS_FILE,
   DEFAULT_BRANCH,
   GIT_COMMAND,
   GIT_ENV_TO_REMOVE,
@@ -17,6 +18,7 @@ import {
   PREFERRED_REMOTE,
 } from "../../core/constants/git.js";
 import { GITIGNORE_FILE } from "../../core/constants/paths.js";
+import { UNCOMMITTED_WORK_EXCLUDED_PATHS } from "../../core/constants/workflow.js";
 import {
   GIT_LOG_FORMAT,
   parseGitLog,
@@ -25,6 +27,7 @@ import {
   type GitCommit,
   type GitStatus,
 } from "../../core/git-history.js";
+import { localOnlyFiles } from "../../core/project-commit.js";
 
 export interface GitOptions {
   readonly environment: NodeJS.ProcessEnv;
@@ -194,4 +197,54 @@ export async function readCurrentBranch(target: string, options: GitOptions): Pr
 export async function listChangedFiles(target: string, options: GitOptions): Promise<readonly string[]> {
   const outcome = await runGit(["status", "--porcelain", "--untracked-files=all", "-z"], target, options);
   return outcome.isOk ? parsePorcelainPaths(outcome.stdout) : [];
+}
+
+/** The commit HEAD points to, or null outside a repository or before the first commit (FR-MCP-049). */
+export async function readHeadCommit(target: string, options: GitOptions): Promise<string | null> {
+  const outcome = await runGit(["rev-parse", "--verify", "--quiet", "HEAD"], target, options);
+  return outcome.isOk ? outcome.stdout.trim() : null;
+}
+
+/** How `git status --porcelain` starts an untracked file's entry. */
+const UNTRACKED_STATUS = "?? ";
+
+/** A repository-relative path that FR-AUTO-045 keeps out of Git, whichever folder the project is in. */
+function isLocalOnlyFile(file: string): boolean {
+  return localOnlyFiles([file]).length > 0 || file.endsWith(`/${CLAUDE_LOCAL_SETTINGS_FILE}`);
+}
+
+/**
+ * What Git shows since a change started at `baseCommit` (FR-MCP-050, FR-MCP-051): HEAD's short hash when it's a
+ * later commit that has `baseCommit` as an ancestor, and how many files have uncommitted changes, leaving out
+ * luseen's own. Undefined when Git fails.
+ */
+export async function readWorkSince(
+  target: string,
+  baseCommit: string | null,
+  options: GitOptions,
+): Promise<{ readonly laterCommit: string | null; readonly uncommittedFiles: number } | undefined> {
+  const excluded = UNCOMMITTED_WORK_EXCLUDED_PATHS.map((item) => `:(exclude)${item}`);
+  const status = await runGit(
+    ["status", "--porcelain", "--untracked-files=all", "-z", "--", ":/", ...excluded],
+    target,
+    options,
+  );
+  if (!status.isOk) return undefined;
+  // New local-only files (automated-mode FR-AUTO-045), such as a `.env` that `.gitignore` doesn't list, are never
+  // committed, so they aren't uncommitted work (code review run 1). A tracked one that changed is (QA run 4, DEF-2).
+  const untracked = new Set(
+    status.stdout
+      .split("\0")
+      .filter((entry) => entry.startsWith(UNTRACKED_STATUS))
+      .map((entry) => entry.slice(UNTRACKED_STATUS.length)),
+  );
+  const uncommittedFiles = parsePorcelainPaths(status.stdout).filter(
+    (file) => !(untracked.has(file) && isLocalOnlyFile(file)),
+  ).length;
+  const head = await readHeadCommit(target, options);
+  if (baseCommit === null || head === null || head === baseCommit) return { laterCommit: null, uncommittedFiles };
+  const ancestor = await runGit(["merge-base", "--is-ancestor", baseCommit, head], target, options);
+  const short = await runGit(["rev-parse", "--short", head], target, options);
+  if (!ancestor.isOk || !short.isOk) return { laterCommit: null, uncommittedFiles };
+  return { laterCommit: short.stdout.trim(), uncommittedFiles };
 }

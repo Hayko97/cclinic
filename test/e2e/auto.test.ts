@@ -101,6 +101,9 @@ describe("luseen auto", () => {
     for (const args of [
       ["--developers", "0"],
       ["--developers", "9"],
+      // TC-AUTO-098
+      ["--max-attempts", "0"],
+      ["--max-attempts", "51"],
       ["--max-budget-usd", "5"],
       ["--roadmap", "abc"],
     ]) {
@@ -172,7 +175,7 @@ describe("luseen auto", () => {
     expect(result.stderr).toContain("--yes");
   });
 
-  it("TC-AUTO-036, TC-AUTO-064: with no budget, --json prints one document, exit 0 when all is done, 1 when a task is blocked", () => {
+  it("TC-AUTO-036, TC-AUTO-064: with no budget, --json prints one document, exit 0 when all is done, 1 when a task needs you", () => {
     const done = project();
     const ok = luseen([...base(done), "--json"], environment(approving).env);
     expect(ok.code).toBe(0);
@@ -195,7 +198,8 @@ describe("luseen auto", () => {
     ];
     const partial = luseen([...base(blocked), "--json"], environment(failing).env);
     expect(partial.code).toBe(1);
-    expect(JSON.parse(partial.stdout)).toMatchObject({ outcome: "partial", tasks: [{ status: "blocked" }] });
+    // No diagnosis rule answers, so the failing task ends up asking the user (FR-AUTO-048, FR-AUTO-049).
+    expect(JSON.parse(partial.stdout)).toMatchObject({ outcome: "needs-you", tasks: [{ status: "needs-you" }] });
 
     const usage = luseen([...base(blocked), "--json", "--developers", "0"], environment(approving).env);
     expect(usage.code).toBe(2);

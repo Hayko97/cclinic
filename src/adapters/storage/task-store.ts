@@ -12,10 +12,17 @@ import {
   type RoadmapRecord,
   type Task,
   type TaskInput,
+  type TaskOrigin,
   type TaskStatus,
 } from "../../core/tasks.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+
+/** FR-TASK-030: who added a task, and its role. Version 3 added them to version 2's tasks table. */
+const ORIGIN_COLUMNS = `added_by TEXT NOT NULL DEFAULT 'user' CHECK (added_by IN ('user', 'pm', 'auto-run')),
+  added_in_run TEXT,
+  added_for_task INTEGER,
+  role TEXT NOT NULL DEFAULT 'developer' CHECK (role IN ('developer', 'devops'))`;
 
 const SCHEMA = `
 CREATE TABLE roadmaps (
@@ -40,7 +47,8 @@ CREATE TABLE tasks (
   spec TEXT,
   status TEXT NOT NULL CHECK (status IN ('open', 'in-progress', 'done', 'blocked')),
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  ${ORIGIN_COLUMNS}
 );
 CREATE TABLE task_dependencies (
   task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -51,7 +59,8 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 const TASK_COLUMNS = `t.id, t.title, t.description, t.status, t.milestone_id AS milestoneId, t.spec,
-  t.created_at AS createdAt, t.updated_at AS updatedAt`;
+  t.created_at AS createdAt, t.updated_at AS updatedAt, t.added_by AS addedBy, t.added_in_run AS addedInRun,
+  t.added_for_task AS addedForTask, t.role`;
 const MILESTONE_COLUMNS = "id, roadmap_id AS roadmapId, title, goal, position, created_at AS createdAt";
 const ROADMAP_COLUMNS = "id, title, goal, created_at AS createdAt";
 /** Roadmap order: roadmaps by ID, milestones by position, then tasks with no milestone, then by ID (FR-TASK-007). */
@@ -139,14 +148,35 @@ function upgradeInPlace(database: DatabaseSync): void {
   }
 }
 
-/** Reads a version 1 file through a version 2 copy in memory, so the file isn't changed (FR-TASK-022). */
-function readVersion1(file: string, database: DatabaseSync): DatabaseSync {
+/** FR-TASK-030: version 2 tasks get the origin columns, with their defaults. */
+function upgradeVersion2(database: DatabaseSync): void {
+  inTransaction(database, () => {
+    for (const column of ORIGIN_COLUMNS.split(",\n")) database.exec(`ALTER TABLE tasks ADD COLUMN ${column.trim()}`);
+    database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  });
+}
+
+/** Copies version 2 rows into the current tables, whose new columns take their defaults. */
+function copyVersion2(database: DatabaseSync, from: string): void {
+  database.exec(`INSERT INTO roadmaps SELECT id, title, goal, created_at FROM ${from}.roadmaps`);
+  database.exec(
+    `INSERT INTO milestones SELECT id, roadmap_id, title, goal, position, created_at FROM ${from}.milestones`,
+  );
+  database.exec(`INSERT INTO tasks (id, milestone_id, title, description, spec, status, created_at, updated_at)
+    SELECT id, milestone_id, title, description, spec, status, created_at, updated_at FROM ${from}.tasks`);
+  database.exec(`INSERT INTO task_dependencies SELECT task_id, depends_on_id FROM ${from}.task_dependencies`);
+}
+
+/** Reads an older file through a current copy in memory, so the file isn't changed (FR-TASK-022, FR-TASK-030). */
+function readOlderVersion(file: string, database: DatabaseSync, version: number): DatabaseSync {
   database.close();
   const memory = new DatabaseSync(":memory:");
   memory.exec(SCHEMA);
-  memory.prepare("ATTACH DATABASE ? AS v1").run(file);
-  copyVersion1(memory, { milestones: "v1.milestones", tasks: "v1.tasks" }, new Date().toISOString());
-  memory.exec("DETACH DATABASE v1");
+  memory.prepare("ATTACH DATABASE ? AS old").run(file);
+  if (version === 1)
+    copyVersion1(memory, { milestones: "old.milestones", tasks: "old.tasks" }, new Date().toISOString());
+  else copyVersion2(memory, "old");
+  memory.exec("DETACH DATABASE old");
   return memory;
 }
 
@@ -172,8 +202,9 @@ export function openTaskStore(toolFolder: string, mode: OpenMode): TaskStore | u
     }
     database.exec(`BEGIN; ${SCHEMA} COMMIT;`);
   } else if (version < SCHEMA_VERSION) {
-    if (mode === "read") return createStore(readVersion1(file, database));
-    upgradeInPlace(database);
+    if (mode === "read") return createStore(readOlderVersion(file, database, version));
+    if (version === 1) upgradeInPlace(database);
+    else upgradeVersion2(database);
   }
   return createStore(database);
 }
@@ -251,13 +282,27 @@ function createStore(database: DatabaseSync): TaskStore {
     description?: string | null | undefined;
     spec?: string | null | undefined;
     milestoneId?: number | undefined;
+    origin?: TaskOrigin | undefined;
   }): number => {
     const time = now();
+    const { origin } = input;
     const { lastInsertRowid } = database
       .prepare(
-        "INSERT INTO tasks (title, description, milestone_id, spec, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+        `INSERT INTO tasks (title, description, milestone_id, spec, status, created_at, updated_at, added_by, added_in_run,
+           added_for_task, role) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
       )
-      .run(input.title, input.description ?? null, input.milestoneId ?? null, input.spec ?? null, time, time);
+      .run(
+        input.title,
+        input.description ?? null,
+        input.milestoneId ?? null,
+        input.spec ?? null,
+        time,
+        time,
+        origin?.addedBy ?? "user",
+        origin?.addedInRun ?? null,
+        origin?.addedForTask ?? null,
+        origin?.role ?? "developer",
+      );
     return Number(lastInsertRowid);
   };
 
