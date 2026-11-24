@@ -2,7 +2,7 @@
  * The MCP server's planning tools, for a PM in Claude Code or in a turn luseen drives (roadmap-planning
  * FR-PLAN-007, FR-PLAN-009, FR-PLAN-044 to FR-PLAN-046; mcp-server FR-MCP-007, FR-MCP-046).
  */
-import { BRIEF_TOOL_NAME, PLAN_DRIVEN_TOOL_NAMES } from "../core/constants/agents.js";
+import { ASK_TOOL_NAME, BRIEF_TOOL_NAME, PLAN_DRIVEN_TOOL_NAMES } from "../core/constants/agents.js";
 import { UsageError } from "../core/errors.js";
 import {
   briefProposeInputSchema,
@@ -10,6 +10,7 @@ import {
   checkProposal,
   newPlanSession,
   parseProposal,
+  planAskInputSchema,
   planBeginInputSchema,
   planIdInputSchema,
   planProposeInputSchema,
@@ -195,6 +196,23 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
       },
     },
     {
+      name: ASK_TOOL_NAME,
+      description:
+        "Asks the user 1 to 4 questions as cards they answer by picking options, or by typing their own answer. Give each question a short header, 2 to 4 options with a description, and mark the one you recommend. Don't repeat the questions in your reply's text. End your turn after it.",
+      inputSchema: planAskInputSchema,
+      run: async (input) => {
+        const { planId, questions } = planAskInputSchema.parse(input);
+        const session = await ownSession(planId);
+        if (isReply(session)) return session;
+        await changeRecord(ports.records, planId, (current) => ({
+          ...current,
+          questions: { questions, answers: questions.map(() => null), askedAt: ports.now() },
+          updatedAt: ports.now(),
+        }));
+        return reply("shown", "The questions are shown to the user with your reply. End your turn now.");
+      },
+    },
+    {
       name: "plan_propose",
       description:
         "Proposes the roadmap or the task. luseen checks it: if it returns problems, fix them and call it again. Only an accepted proposal is shown to the user, who approves, cancels or keeps chatting.",
@@ -259,8 +277,13 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
     },
   ];
   const { mode } = ports;
-  if (mode.kind === "host") return tools.filter((tool) => tool.name !== BRIEF_TOOL_NAME);
+  // FR-PLAN-027: in Claude Code, the PM asks with Claude Code's own question tool.
+  if (mode.kind === "host") return tools.filter((tool) => tool.name !== BRIEF_TOOL_NAME && tool.name !== ASK_TOOL_NAME);
   // FR-MCP-048: only a new project's server offers brief_propose.
-  const offered: readonly string[] = [...PLAN_DRIVEN_TOOL_NAMES, ...(mode.isNewProject ? [BRIEF_TOOL_NAME] : [])];
+  const offered: readonly string[] = [
+    ...PLAN_DRIVEN_TOOL_NAMES,
+    ASK_TOOL_NAME,
+    ...(mode.isNewProject ? [BRIEF_TOOL_NAME] : []),
+  ];
   return tools.filter((tool) => offered.includes(tool.name));
 }

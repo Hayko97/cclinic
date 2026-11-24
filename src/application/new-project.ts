@@ -76,6 +76,8 @@ function changeProject(
     const changed: PlanSession = {
       ...current,
       ...(close ? { status: "approved" as const, holder: null } : {}),
+      // FR-PLAN-063: approving the brief answers it, so the questions asked with it wait no more.
+      ...(phase === "brief" ? { questions: null } : {}),
       project: { ...project, ...change(project) },
       updatedAt: ports.now(),
     };

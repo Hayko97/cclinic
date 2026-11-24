@@ -415,9 +415,13 @@ describe("product engineer and tasks", () => {
       "Never put secrets, the contents of attached files or private details of the project in a search query or URL",
     );
     expect(planner).toContain(
-      "Ask at most 3 questions in one message, the most important first, and say why each one matters",
+      "Ask at most 4 questions in one message, the most important first, and say why each one matters",
     );
-    expect(planner).toContain("pass them to `plan_suggest` as suggested answers");
+    expect(planner).toContain("with `plan_ask` when luseen started this session");
+    expect(planner).toContain("Put the option you recommend first, and mark it");
+    expect(planner).toContain("with your agent's own question tool (such as `AskUserQuestion`) when it has one");
+    expect(planner).toContain("Don't repeat those questions or their options in your text");
+    expect(planner).toContain("ask those that have options as question cards in the same turn");
     expect(planner).toContain("Skip anything the project, the specs or the files already answer");
     for (const text of ["**Goal:**", "**Users:**", "**Scope:**", "**Constraints:**", "**Done:**"]) {
       expect(position(text)).toBeLessThan(position("**Propose with `plan_propose`.**"));

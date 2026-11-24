@@ -44,8 +44,10 @@ import {
   type PlanSession,
   type PlanTarget,
   type ProjectPhase,
+  type QuestionAnswer,
   type StoredAttachment,
   type WaitingProposal,
+  type WaitingQuestions,
 } from "../core/planning.js";
 import { redact } from "../core/redaction.js";
 import {
@@ -65,6 +67,8 @@ import {
   releaseSessionHold,
   lostConversation,
   newTurnCount,
+  answersToSend,
+  pickAnswers,
   resumeMessage,
   runTurn,
   takeSessionHold,
@@ -178,6 +182,8 @@ export interface OpenSessionView extends SessionItem {
   readonly suggestions: readonly string[];
   readonly sources: PlanSession["sources"];
   readonly proposal: ProposalView | null;
+  /** FR-PLAN-064, FR-PLAN-068: the questions waiting for answers, with the answers picked so far. */
+  readonly questions: WaitingQuestions | null;
   readonly attachments: readonly { readonly name: string; readonly kind: AttachmentKind; readonly file: string }[];
   readonly resumeCommands: readonly string[];
   readonly outcome: string | null;
@@ -227,6 +233,10 @@ export interface Planner {
   newSession(): Promise<void>;
   send(message: PlanMessage): Promise<void>;
   proposeNow(): Promise<void>;
+  /** FR-PLAN-068: keeps the answers picked so far for the waiting questions. */
+  pick(answers: readonly (QuestionAnswer | null)[]): Promise<void>;
+  /** FR-PLAN-063: sends the answers to every waiting question as one message. */
+  answer(answers: readonly (QuestionAnswer | null)[]): Promise<void>;
   stop(): void;
   retry(): Promise<void>;
   /** Approves the waiting proposal, or a new project's waiting brief (FR-PLAN-051). */
@@ -599,6 +609,7 @@ function createPlannerCore(ports: PlannerPorts): Planner {
               status: session.status,
               suggestions: session.suggestions,
               sources: session.sources,
+              questions: session.questions,
               proposal: session.proposal === null ? null : proposalView(session.proposal, session.target),
               attachments: session.attachments.map((item) => ({
                 name: item.name,
@@ -765,6 +776,18 @@ function createPlannerCore(ports: PlannerPorts): Planner {
         const session = await hold();
         makeTurns ??= await prepareFor(session.id);
         runInBackground(session.id, PROPOSE_NOW_MESSAGE);
+      }),
+    pick: async (answers) => {
+      // FR-PLAN-068: refused while a turn or a step runs, which clears or answers the questions.
+      requireIdle();
+      await pickAnswers(ports.decisions, (await hold()).id, answers);
+      changed();
+    },
+    answer: (answers) =>
+      whileIdle(async () => {
+        const session = await hold();
+        makeTurns ??= await prepareFor(session.id);
+        runInBackground(session.id, await answersToSend(ports.decisions, session.id, answers));
       }),
     stop: () => {
       if (turn === null) throw new UsageError("The PM isn't working on anything.");

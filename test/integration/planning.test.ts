@@ -9,6 +9,7 @@ import { runPlanCommand, type PlanOptions } from "../../src/cli/plan-command.js"
 import { AgentSessionError, CancelledError, exitCodeFor, UsageError } from "../../src/core/errors.js";
 import {
   answerLastMessage,
+  PROPOSE_NOW_MESSAGE,
   type PlanSession,
   type RoadmapProposal,
   type TaskProposal,
@@ -287,6 +288,7 @@ describe("luseen plan: the PM's Claude session", () => {
           "mcp__luseen__plan_status",
           "mcp__luseen__plan_suggest",
           "mcp__luseen__plan_propose",
+          "mcp__luseen__plan_ask",
         ]);
         for (const forbidden of ["Write", "Edit", "Bash", "--no-session-persistence"])
           expect(call.args).not.toContain(forbidden);
@@ -1074,6 +1076,168 @@ describe("luseen plan: stopping and resuming", () => {
         expect(again.calls()[0]?.prompt).toBe(expected);
       }
       expect((await only(root)).unansweredMessage).toBe("Patients");
+    },
+    SLOW,
+  );
+});
+
+describe("luseen plan: question cards", () => {
+  const option = (label: string, extra: Record<string, unknown> = {}) => ({ label, description: "", ...extra });
+  const asking = (message: string, extra: Omit<FakeClaudeRule, "message" | "tools"> = {}): FakeClaudeRule =>
+    says(message, {
+      ...extra,
+      tools: [
+        {
+          name: "plan_ask",
+          input: {
+            questions: [
+              {
+                header: "Platform",
+                question: "Where do venues press Next?",
+                multiSelect: false,
+                options: [option("Web", { recommended: true, description: "No app release" }), option("Mobile")],
+              },
+              {
+                header: "Silence",
+                question: "After how long is a radio silent?",
+                multiSelect: false,
+                options: [option("5 min"), option("15 min")],
+              },
+              {
+                header: "Channels",
+                question: "How do we alert?",
+                multiSelect: true,
+                options: [option("Email"), option("SMS"), option("Push")],
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+  it(
+    "TC-PLAN-104: questions are asked one at a time, refusing a wrong number, with Other and /back, then sent as one message",
+    async () => {
+      const root = project();
+      const harness = agentHarness({ rules: [asking("Three questions first.", { times: 1 }), says("Thanks.")] });
+      typing("A radio monitor", "7", "1", "3", "10 minutes", "/back", "2", "1 3", "/cancel");
+      await plan(root, harness, { roadmap: 1 });
+      const shown = harness.output.err;
+      expect(shown).toContain("PM › Three questions first.");
+      for (const part of [
+        "Question 1/3 · Platform\nWhere do venues press Next?\n  1. Web (recommended)\n     No app release\n  2. Mobile\n  3. Other",
+        "Choose a number from 1 to 3.",
+        "Question 2/3 · Silence",
+        "Question 3/3 · Channels",
+        "Choose one or more numbers, or type your own answer.",
+        "Your answers:\nPlatform: Web\nSilence: 15 min\nChannels: Email, Push",
+      ])
+        expect(shown).toContain(part);
+      // /back from the third question asks the second again.
+      expect(shown.split("Question 2/3 · Silence")).toHaveLength(3);
+      expect(harness.calls()[1]?.prompt).toBe("Platform: Web\nSilence: 15 min\nChannels: Email, Push");
+      expect((await only(root)).questions).toBeNull();
+    },
+    SLOW,
+  );
+
+  it(
+    "TC-PLAN-104 (commands): /propose while questions wait sends it instead of answers, and the questions are cleared",
+    async () => {
+      const root = project();
+      const harness = agentHarness({ rules: [asking("Questions.", { times: 1 }), says("Proposing.")] });
+      typing("A radio monitor", "1", "/propose", "/cancel");
+      await plan(root, harness, { roadmap: 1 });
+      expect(harness.calls()[1]?.prompt).toBe(PROPOSE_NOW_MESSAGE);
+      expect((await only(root)).questions).toBeNull();
+    },
+    SLOW,
+  );
+
+  it(
+    "QA (FR-PLAN-063, FR-PLAN-066): an Other answer continued with \\ on a second line is sent on one line",
+    async () => {
+      const root = project();
+      const harness = agentHarness({ rules: [asking("Questions.", { times: 1 }), says("Thanks.")] });
+      typing("A radio monitor", "Web first \\", "then mobile", "1", "2", "/cancel");
+      await plan(root, harness, { roadmap: 1 });
+      expect(harness.calls()[1]?.prompt).toBe("Platform: Web first then mobile\nSilence: 5 min\nChannels: SMS");
+    },
+    SLOW,
+  );
+
+  it(
+    "TC-PLAN-107: an answer picked in the terminal is kept, and resuming asks from the first question not answered",
+    async () => {
+      const root = project();
+      const harness = agentHarness({ rules: [asking("Questions.")] });
+      typing("A radio monitor", "1");
+      inputMock.mockImplementationOnce(() => Promise.reject(new CancelledError("Cancelled.")));
+      await expect(plan(root, harness, { roadmap: 1 })).rejects.toThrow(CancelledError);
+      const session = await only(root);
+      expect(session.questions?.answers).toEqual([{ options: ["Web"] }, null, null]);
+      const again = agentHarness({ rules: [says("Thanks.")], env: { HOME: harness.environment.HOME } });
+      typing("2", "1", "/cancel");
+      await plan(root, again, { resume: session.id });
+      expect(again.output.err).not.toContain("Question 1/3");
+      expect(again.output.err).toContain("Question 2/3 · Silence");
+      expect(again.calls().at(-1)?.prompt).toBe("Platform: Web\nSilence: 15 min\nChannels: Email");
+    },
+    SLOW,
+  );
+
+  /** A session whose questions wait with these picks, as the GUI saves them, and the HOME its transcript is in. */
+  async function pickedElsewhere(root: string, answers: unknown[]) {
+    const harness = agentHarness({ rules: [asking("Questions.")] });
+    typing("A radio monitor");
+    inputMock.mockImplementationOnce(() => Promise.reject(new CancelledError("Cancelled.")));
+    await expect(plan(root, harness, { roadmap: 1 })).rejects.toThrow(CancelledError);
+    const session = await only(root);
+    await openPlanStore(root).update(session.id, (current) => ({
+      save: { ...current, questions: current.questions && { ...current.questions, answers: answers as never } },
+      value: undefined,
+    }));
+    return { session, home: harness.environment.HOME };
+  }
+
+  it(
+    "TC-PLAN-107 (review): a pick that isn't an answer, such as an empty Other, is asked again on resume",
+    async () => {
+      const root = project();
+      const { session, home } = await pickedElsewhere(root, [
+        { options: ["Web"] },
+        { options: ["5 min"] },
+        { other: " " },
+      ]);
+      const again = agentHarness({ rules: [says("Thanks.")], env: { HOME: home } });
+      typing("2", "/cancel");
+      await plan(root, again, { resume: session.id });
+      expect(again.output.err).not.toContain("Question 1/3");
+      expect(again.output.err).toContain("Question 3/3 · Channels");
+      expect(again.calls()[0]?.prompt).toBe("Platform: Web\nSilence: 5 min\nChannels: SMS");
+    },
+    SLOW,
+  );
+
+  it(
+    "TC-PLAN-107 (review): answers all picked elsewhere are shown on resume, and sent only once the user agrees",
+    async () => {
+      const root = project();
+      const { session, home } = await pickedElsewhere(root, [
+        { options: ["Web"] },
+        { options: ["5 min"] },
+        { options: ["Push"] },
+      ]);
+      const again = agentHarness({ rules: [says("Thanks.")], env: { HOME: home } });
+      typing("Maybe", "/back", "1", "", "/cancel");
+      await plan(root, again, { resume: session.id });
+      const shown = again.output.err;
+      expect(shown).not.toContain("Question 1/3");
+      expect(shown).toContain("Your answers:\nPlatform: Web\nSilence: 5 min\nChannels: Push");
+      expect(shown).toContain("Press Enter to send your answers, or type /back to change one.");
+      expect(shown).toContain("Question 3/3 · Channels");
+      expect(again.calls()).toHaveLength(1);
+      expect(again.calls()[0]?.prompt).toBe("Platform: Web\nSilence: 5 min\nChannels: Email");
     },
     SLOW,
   );

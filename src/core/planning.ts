@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { TOOL_INPUT_SHORT_CHARS } from "./constants/gui.js";
 import {
+  ASK_TOOL_NAME,
   ATTACHMENT_LIMITS,
   BRIEF_FILE,
   BRIEF_LIMITS,
@@ -219,6 +220,11 @@ export interface PlanContextInput {
   readonly specsListPath: string;
 }
 
+/** FR-PLAN-027, FR-PLAN-062, FR-PLAN-067: how the PM asks its questions in a session luseen drives. */
+const ASK_TOOL_LINE = `- \`${ASK_TOOL_NAME}\`: asks the user 1 to ${PLAN_LIMITS.maxQuestions} questions as cards they answer with a click, as { "questions": [{ "header" (at most ${PLAN_LIMITS.maxQuestionHeaderChars} characters), "question", "multiSelect": true or false, "options": [${PLAN_LIMITS.minQuestionOptions} to ${PLAN_LIMITS.maxQuestionOptions} { "label", "description", "recommended": true on the one you recommend }] }] }, the recommended option first; the user can always type their own answer instead. Ask every question that has sensible options this way, including the open questions of a proposal or brief, in the same turn as it. Don't repeat the questions or their options in your text: say what you found, and one line leading into them. Ask in your text only a question with no options to offer, such as the product's name. Then end your turn.`;
+const SUGGEST_TOOL_LINE =
+  "- `plan_suggest`: the web pages you used as sources, and up to 4 short answers the user can pick when you're not asking with plan_ask.";
+
 /** FR-PLAN-049: a new project's context: nothing exists yet, so the PM interviews and proposes a brief. */
 function renderProjectContext(input: PlanContextInput): string {
   return [
@@ -228,7 +234,8 @@ function renderProjectContext(input: PlanContextInput): string {
     "",
     "## Tools",
     "",
-    "- `plan_suggest`: up to 4 short answers the user can pick, and the web pages you used as sources. Call it in any turn where an answer is a choice, and write the choices in your text too.",
+    ASK_TOOL_LINE,
+    SUGGEST_TOOL_LINE,
     `- \`brief_propose\`: the brief, as { "markdown", "hasScreens": true or false }. The Markdown starts with \`# <project name>\` and has these \`##\` sections in this order: ${BRIEF_SECTIONS.join(", ")}. Main features has a \`###\` heading for each feature area, with its rules as a list. If it returns problems, fix them and call it again in the same turn.`,
     "",
     "Reply to the user in plain Markdown text. Never invent an answer: write what the user couldn't answer in the brief as open questions.",
@@ -252,7 +259,8 @@ export function renderPlanContext(input: PlanContextInput): string {
     "",
     "## Tools",
     "",
-    "- `plan_suggest`: up to 4 short answers the user can pick, and the web pages you used as sources. Call it in any turn where an answer is a choice, and write the choices in your text too.",
+    ASK_TOOL_LINE,
+    SUGGEST_TOOL_LINE,
     `- \`plan_propose\`: your proposal, as ${proposalShape(input.target)}. If it returns problems, fix them and call it again in the same turn.`,
     "",
     "Reply to the user in plain Markdown text. Never invent an answer: list what the user couldn't answer in openQuestions.",
@@ -401,6 +409,170 @@ export const suggestionsSchema = z
   .array(z.string().trim().min(1).max(PLAN_LIMITS.maxSuggestionChars))
   .max(PLAN_LIMITS.maxSuggestions);
 export const sourcesSchema = z.array(sourceSchema).max(PLAN_LIMITS.maxSources);
+
+const questionOptionSchema = z.strictObject({
+  label: z.string().trim().min(1).max(PLAN_LIMITS.maxOptionLabelChars),
+  description: z.string().trim().max(PLAN_LIMITS.maxOptionDescriptionChars).default(""),
+  recommended: z.boolean().optional(),
+});
+
+const planQuestionSchema = z
+  .strictObject({
+    header: z.string().trim().min(1).max(PLAN_LIMITS.maxQuestionHeaderChars),
+    question: z.string().trim().min(1).max(PLAN_LIMITS.maxQuestionChars),
+    multiSelect: z.boolean(),
+    options: z.array(questionOptionSchema).min(PLAN_LIMITS.minQuestionOptions).max(PLAN_LIMITS.maxQuestionOptions),
+  })
+  .superRefine((question, context) => {
+    const labels = question.options.map((option) => option.label);
+    labels.forEach((label, index) => {
+      if (labels.indexOf(label) !== index)
+        context.addIssue({ code: "custom", path: ["options", index, "label"], message: "must be unique" });
+    });
+    if (question.options.filter((option) => option.recommended === true).length > 1)
+      context.addIssue({ code: "custom", path: ["options"], message: "at most one option can be recommended" });
+  });
+export type PlanQuestion = z.output<typeof planQuestionSchema>;
+
+/** FR-PLAN-062: the questions `plan_ask` takes. */
+export const planQuestionsSchema = z
+  .array(planQuestionSchema)
+  .min(1)
+  .max(PLAN_LIMITS.maxQuestions)
+  .superRefine((questions, context) => {
+    const headers = questions.map((question) => question.header);
+    headers.forEach((header, index) => {
+      if (headers.indexOf(header) !== index)
+        context.addIssue({ code: "custom", path: [index, "header"], message: "must be unique" });
+    });
+  });
+
+/** FR-PLAN-063: options chosen, or an answer typed instead of one. */
+export const questionAnswerSchema = z.union([
+  z.strictObject({ options: z.array(z.string()) }),
+  z.strictObject({ other: z.string() }),
+]);
+export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
+
+/** FR-PLAN-062, FR-PLAN-068: the questions waiting for the user, and what they've picked so far (null: nothing). */
+const waitingQuestionsSchema = z.strictObject({
+  questions: planQuestionsSchema,
+  answers: z.array(questionAnswerSchema.nullable()),
+  askedAt: z.string(),
+});
+export type WaitingQuestions = z.infer<typeof waitingQuestionsSchema>;
+
+/** FR-PLAN-063: why an answer doesn't answer its question, or undefined when it does. */
+export function answerProblem(question: PlanQuestion, answer: QuestionAnswer): string | undefined {
+  if ("other" in answer) {
+    const length = answer.other.trim().length;
+    if (length === 0) return `${question.header}: write your answer.`;
+    return length > PLAN_LIMITS.maxOtherAnswerChars
+      ? `${question.header}: an answer can be at most ${PLAN_LIMITS.maxOtherAnswerChars} characters.`
+      : undefined;
+  }
+  const labels = question.options.map((option) => option.label);
+  const unknown = answer.options.find((label) => !labels.includes(label));
+  if (unknown !== undefined) return `${question.header}: "${unknown}" isn't one of its options.`;
+  if (new Set(answer.options).size !== answer.options.length) return `${question.header}: an option is chosen twice.`;
+  if (answer.options.length === 0) return `${question.header}: choose an answer.`;
+  if (!question.multiSelect && answer.options.length > 1) return `${question.header}: choose one answer.`;
+  return undefined;
+}
+
+/** An answer as the PM is sent it: the chosen options in their order, or the typed answer. */
+function answerText(question: PlanQuestion, answer: QuestionAnswer): string {
+  // One line per question (FR-PLAN-063): line breaks typed in an answer become spaces.
+  if ("other" in answer) return answer.other.replace(/\s+/g, " ").trim();
+  return question.options
+    .map((option) => option.label)
+    .filter((label) => answer.options.includes(label))
+    .join(", ");
+}
+
+/**
+ * FR-PLAN-063: the user's answers as one message to the PM, one `<header>: <answer>` line per question in the asked
+ * order, or the first problem when a question isn't answered.
+ */
+export function answersMessage(
+  questions: readonly PlanQuestion[],
+  answers: readonly (QuestionAnswer | null)[],
+): { readonly message: string } | { readonly problem: string } {
+  const lines: string[] = [];
+  for (const [index, question] of questions.entries()) {
+    const answer = answers[index] ?? null;
+    if (answer === null) return { problem: `${question.header}: choose an answer.` };
+    const problem = answerProblem(question, answer);
+    if (problem !== undefined) return { problem };
+    lines.push(`${question.header}: ${answerText(question, answer)}`);
+  }
+  return { message: lines.join("\n") };
+}
+
+/**
+ * FR-PLAN-065: what a sent message answered of each question, when it's the answers message for them; null when it
+ * isn't, as for a message typed instead.
+ */
+export function answeredIn(message: string, questions: readonly PlanQuestion[]): string[] | null {
+  const lines = message.split("\n");
+  if (lines.length < questions.length) return null;
+  const answered: string[] = [];
+  for (const [index, question] of questions.entries()) {
+    const prefix = `${question.header}: `;
+    const isLast = index === questions.length - 1;
+    // A typed answer may have lines of its own, so the last question takes the rest.
+    const line = isLast ? lines.slice(index).join("\n") : (lines[index] ?? "");
+    if (!line.startsWith(prefix)) return null;
+    answered.push(line.slice(prefix.length));
+  }
+  return answered;
+}
+
+/** FR-PLAN-066: one waiting question as the terminal asks it, with its options numbered and Other last. */
+export function renderQuestion(question: PlanQuestion, index: number, total: number): string {
+  const options = question.options.flatMap((option, at) => [
+    `  ${at + 1}. ${option.label}${option.recommended === true ? " (recommended)" : ""}`,
+    ...(option.description === "" ? [] : [`     ${option.description}`]),
+  ]);
+  const how = question.multiSelect ? "Choose one or more numbers, or type your own answer." : "";
+  return [
+    `Question ${index + 1}/${total} · ${question.header}`,
+    question.question,
+    ...options,
+    `  ${question.options.length + 1}. Other`,
+    ...(how === "" ? [] : [how]),
+  ].join("\n");
+}
+
+/** FR-PLAN-066: what the user typed for a waiting question. */
+export type QuestionInput =
+  | { readonly kind: "answer"; readonly answer: QuestionAnswer }
+  | { readonly kind: "other" }
+  | { readonly kind: "back" }
+  | { readonly kind: "invalid"; readonly problem: string };
+
+/** FR-PLAN-066: numbers choose options (several, for `multiSelect`), Other's number asks for text, text is Other. */
+export function parseQuestionInput(typed: string, question: PlanQuestion): QuestionInput {
+  const trimmed = typed.trim();
+  if (trimmed === "/back") return { kind: "back" };
+  if (!/^\d+(?:[\s,]+\d+)*$/.test(trimmed)) {
+    const answer = { other: trimmed };
+    const problem = answerProblem(question, answer);
+    return problem === undefined ? { kind: "answer", answer } : { kind: "invalid", problem };
+  }
+  const numbers = trimmed.split(/[\s,]+/).map(Number);
+  const otherNumber = question.options.length + 1;
+  const outOfRange = numbers.find((number) => number < 1 || number > otherNumber);
+  if (outOfRange !== undefined) return { kind: "invalid", problem: `Choose a number from 1 to ${otherNumber}.` };
+  if (numbers.includes(otherNumber)) {
+    return numbers.length === 1
+      ? { kind: "other" }
+      : { kind: "invalid", problem: "Choose Other on its own, or only options." };
+  }
+  const answer = { options: numbers.map((number) => question.options[number - 1]?.label ?? "") };
+  const problem = answerProblem(question, answer);
+  return problem === undefined ? { kind: "answer", answer } : { kind: "invalid", problem };
+}
 
 export const planIdSchema = z.string().regex(PLAN_ID_PATTERN, "must be a planning session ID, such as plan-1");
 
@@ -617,6 +789,8 @@ export const planSessionSchema = z.strictObject({
   suggestions: suggestionsSchema,
   sources: sourcesSchema,
   proposal: waitingProposalSchema.nullable(),
+  /** FR-PLAN-062, FR-PLAN-068: the questions `plan_ask` asked that wait for the user's answers. */
+  questions: waitingQuestionsSchema.nullable().default(null),
   /** The user's last message has no complete reply yet (FR-PLAN-014). */
   isAwaitingReply: z.boolean(),
   /**
@@ -668,6 +842,7 @@ export function newPlanSession(fields: {
     suggestions: [],
     sources: [],
     proposal: null,
+    questions: null,
     isAwaitingReply: false,
     pendingFirstMessage: null,
     unansweredMessage: null,
@@ -820,6 +995,11 @@ export const planSuggestInputSchema = z.strictObject({
   planId: planIdSchema,
   suggestions: suggestionsSchema,
   sources: sourcesSchema.default([]),
+});
+/** FR-PLAN-062 */
+export const planAskInputSchema = z.strictObject({
+  planId: planIdSchema,
+  questions: planQuestionsSchema,
 });
 /** FR-PLAN-007: the proposal's own shape is checked against the session's target when it runs. */
 export const planProposeInputSchema = z.strictObject({

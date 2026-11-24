@@ -44,12 +44,15 @@ import {
   ANSWER_LAST_MESSAGE,
   repeatedMessageOf,
   isPlanningNote,
+  planQuestionsSchema,
   projectDesignArgs,
+  questionAnswerSchema,
   projectSpecsArgs,
   sourceSchema,
   sourcesSchema,
   suggestionsSchema,
   userPartOf,
+  type PlanQuestion,
 } from "./planning.js";
 import { idSchema, specNameSchema, TASK_LIMITS, textSchema, titleSchema } from "./tasks.js";
 
@@ -188,6 +191,8 @@ export type Route =
   | { readonly name: "plan-new" }
   | { readonly name: "plan-message" }
   | { readonly name: "plan-propose" }
+  | { readonly name: "plan-picks" }
+  | { readonly name: "plan-answers" }
   | { readonly name: "plan-stop" }
   | { readonly name: "plan-retry" }
   | { readonly name: "plan-approve" }
@@ -269,6 +274,9 @@ const ROUTES: readonly {
   { method: "POST", pattern: /^\/api\/plan\/new$/, route: () => ({ name: "plan-new" }) },
   { method: "POST", pattern: /^\/api\/plan\/message$/, route: () => ({ name: "plan-message" }) },
   { method: "POST", pattern: /^\/api\/plan\/propose$/, route: () => ({ name: "plan-propose" }) },
+  // FR-PLAN-063, FR-PLAN-068: the answers picked so far, and the answers sent.
+  { method: "POST", pattern: /^\/api\/plan\/picks$/, route: () => ({ name: "plan-picks" }) },
+  { method: "POST", pattern: /^\/api\/plan\/answers$/, route: () => ({ name: "plan-answers" }) },
   { method: "POST", pattern: /^\/api\/plan\/stop$/, route: () => ({ name: "plan-stop" }) },
   { method: "POST", pattern: /^\/api\/plan\/retry$/, route: () => ({ name: "plan-retry" }) },
   { method: "POST", pattern: /^\/api\/plan\/approve$/, route: () => ({ name: "plan-approve" }) },
@@ -443,6 +451,10 @@ const planIdBodySchema = z.string().regex(PLAN_ID_PATTERN, "That isn't a plannin
 export const planOpenSchema = z.strictObject({ planId: planIdBodySchema, ...planOptionsShape });
 /** FR-PLAN-039, FR-PLAN-045: a session whose proposal is approved or cancelled, from the panel or Needs you. */
 export const planDecisionSchema = z.strictObject({ planId: planIdBodySchema });
+/** FR-PLAN-063, FR-PLAN-068: an answer, or null, for each waiting question, in order. */
+export const planAnswersSchema = z.strictObject({
+  answers: z.array(questionAnswerSchema.nullable()).max(PLAN_LIMITS.maxQuestions),
+});
 /** FR-GUI-089: a new project that continues without a design system, after its design step failed. */
 export const planDesignSchema = z.strictObject({ planId: planIdBodySchema });
 
@@ -810,6 +822,8 @@ export interface PlanChatItem {
   readonly sources: readonly { readonly title: string; readonly url: string }[];
   /** For a `plan_suggest` call: the answers it offered, shown as buttons while its turn is the newest. */
   readonly suggestions: readonly string[];
+  /** For a `plan_ask` call, or Claude Code's `AskUserQuestion`: the questions it asked (FR-PLAN-065, FR-PLAN-068). */
+  readonly questions: readonly PlanQuestion[] | null;
   /** For a tool call, its ID; for a tool result, the call it answers, so a refused call can be left out. */
   readonly toolUseId: string | null;
   /** For a tool result, or a call with input the tool refuses: the call was refused (FR-PLAN-007). */
@@ -853,6 +867,30 @@ function suggestionsOf(input: unknown): readonly string[] {
   const parsed = z.object({ suggestions: z.array(z.unknown()) }).safeParse(input);
   if (!parsed.success) return [];
   return parsed.data.suggestions.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+/** Claude Code's own question tool, which the PM uses when it plans in Claude Code (FR-PLAN-027). */
+const CLAUDE_ASK_TOOL = "AskUserQuestion";
+const claudeQuestionsSchema = z.object({
+  questions: z.array(
+    z.object({
+      header: z.string().default(""),
+      question: z.string(),
+      multiSelect: z.boolean().default(false),
+      options: z.array(z.object({ label: z.string(), description: z.string().default("") })).default([]),
+    }),
+  ),
+});
+
+/** FR-PLAN-065, FR-PLAN-068: the questions a call asked, when it's one that asks and the tool would accept it. */
+function questionsOf(tool: string | null, input: unknown): readonly PlanQuestion[] | null {
+  if (tool === CLAUDE_ASK_TOOL) {
+    const parsed = claudeQuestionsSchema.safeParse(input);
+    return parsed.success ? parsed.data.questions : null;
+  }
+  if (!/plan_ask$/.test(tool ?? "")) return null;
+  const parsed = z.object({ questions: planQuestionsSchema }).safeParse(input);
+  return parsed.success ? parsed.data.questions : null;
 }
 
 /** A tool call's ID, or the call a tool result answers, and whether the tool refused it. */
@@ -901,6 +939,7 @@ export function toPlanChatItems(entries: readonly TranscriptEntry[], links: read
       attachments: [],
       sources: [],
       suggestions: [],
+      questions: null,
       toolUseId: link?.toolUseId ?? null,
       isError: link?.isError ?? false,
       at: entry.at,
@@ -911,8 +950,11 @@ export function toPlanChatItems(entries: readonly TranscriptEntry[], links: read
       case "tool-call": {
         const input = parsedInput(entry.text);
         const isSuggest = /plan_suggest$/.test(entry.tool ?? "");
+        const questions = questionsOf(entry.tool, input);
         // FR-PLAN-007: input the tool would refuse is marked refused here too, before its result is written.
-        const isRefused = isSuggest && !suggestInputSchema.safeParse(input).success;
+        const isRefused =
+          (isSuggest && !suggestInputSchema.safeParse(input).success) ||
+          (/plan_ask$/.test(entry.tool ?? "") && questions === null);
         return [
           {
             ...base,
@@ -921,6 +963,7 @@ export function toPlanChatItems(entries: readonly TranscriptEntry[], links: read
             text: activityOf(entry.tool ?? "tool", input),
             sources: isSuggest && !isRefused ? sourcesOf(input) : [],
             suggestions: isSuggest && !isRefused ? suggestionsOf(input) : [],
+            questions,
             isError: isRefused,
           },
         ];

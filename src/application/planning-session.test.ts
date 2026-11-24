@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { newPlanSession, PROPOSAL_NO_LONGER_FITS, type PlanSession } from "../core/planning.js";
 import {
+  answerLastMessage,
+  newPlanSession,
+  NUDGE_MESSAGE,
+  PROPOSAL_NO_LONGER_FITS,
+  PROPOSE_NOW_MESSAGE,
+  type PlanSession,
+} from "../core/planning.js";
+import {
+  answersToSend,
   newTurnCount,
+  pickAnswers,
   resumeMessage,
   runTurn,
   type DecisionPorts,
@@ -84,5 +93,51 @@ describe("a proposal that no longer fits", () => {
     expect(sent).toBe(dropped);
     await runTurn(both, "plan-1", sent ?? "", newTurnCount());
     expect((await records.read("plan-1"))?.proposal).toBeNull();
+  });
+});
+
+describe("waiting questions", () => {
+  const asked = (): PlanSession => ({
+    ...staleSession(),
+    proposal: null,
+    questions: {
+      questions: [
+        {
+          header: "Platform",
+          question: "Where?",
+          multiSelect: false,
+          options: [
+            { label: "Web", description: "" },
+            { label: "Mobile", description: "" },
+          ],
+        },
+      ],
+      answers: [null],
+      askedAt: NOW,
+    },
+  });
+
+  it("QA (FR-PLAN-063): luseen's own requests to reply or fix the proposal keep them; the user's messages clear them", async () => {
+    for (const note of [NUDGE_MESSAGE, answerLastMessage(null), `${PROPOSAL_NO_LONGER_FITS}\n- gone`]) {
+      const records = memoryRecords(asked());
+      await runTurn(ports(records), "plan-1", note, newTurnCount());
+      expect((await records.read("plan-1"))?.questions, note.slice(0, 30)).not.toBeNull();
+    }
+    for (const message of ["Platform: Web", "Let's talk", PROPOSE_NOW_MESSAGE]) {
+      const records = memoryRecords(asked());
+      await runTurn(ports(records), "plan-1", message, newTurnCount());
+      expect((await records.read("plan-1"))?.questions, message).toBeNull();
+    }
+  });
+
+  it("TC-PLAN-068: picks are kept per question; a wrong count or a wrong option is refused; answers need every question", async () => {
+    const records = memoryRecords(asked());
+    const both = ports(records);
+    await pickAnswers(both, "plan-1", [{ options: ["Web"] }]);
+    expect((await records.read("plan-1"))?.questions?.answers).toEqual([{ options: ["Web"] }]);
+    await expect(pickAnswers(both, "plan-1", [])).rejects.toThrow("each of the 1 questions");
+    await expect(pickAnswers(both, "plan-1", [{ options: ["Tablet"] }])).rejects.toThrow("isn't one of its options");
+    expect(await answersToSend(both, "plan-1", [{ options: ["Mobile"] }])).toBe("Platform: Mobile");
+    await expect(answersToSend(both, "plan-1", [null])).rejects.toThrow("choose an answer");
   });
 });

@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_SKILLS } from "./agent-skills.js";
+import { toPlanChatItems } from "./gui.js";
 import {
   activitiesOfEvent,
+  answeredIn,
+  answerProblem,
+  answersMessage,
+  parseQuestionInput,
+  renderPlanContext,
+  renderQuestion,
+  type PlanQuestion,
   isTurnAnswered,
   isWaitingMessageWritten,
   activityOf,
@@ -688,5 +696,138 @@ describe("the PM stays in the chat", () => {
     const started = skill.split("\n").find((line) => line.startsWith("- **Started by luseen**")) ?? "";
     expect(started).toContain("never tell the user to run a command, use another tool or a terminal, or copy or paste");
     expect(skill).toContain("never when luseen started this session");
+  });
+});
+
+describe("question cards", () => {
+  const option = (label: string, extra: Partial<PlanQuestion["options"][number]> = {}) => ({
+    label,
+    description: "",
+    ...extra,
+  });
+  const questions: PlanQuestion[] = [
+    { header: "Platform", question: "Where?", multiSelect: false, options: [option("Web"), option("Mobile")] },
+    {
+      header: "Silence",
+      question: "After how long?",
+      multiSelect: false,
+      options: [option("5 min"), option("15 min")],
+    },
+    {
+      header: "Channels",
+      question: "How do we tell them?",
+      multiSelect: true,
+      options: [option("Email", { description: "Daily digest" }), option("SMS", { recommended: true }), option("Push")],
+    },
+  ];
+
+  it("TC-PLAN-100: the answers are one line per question, in order, with options in their order and Other as typed", () => {
+    expect(
+      answersMessage(questions, [{ options: ["Web"] }, { other: " 10 minutes " }, { options: ["Push", "Email"] }]),
+    ).toEqual({ message: "Platform: Web\nSilence: 10 minutes\nChannels: Email, Push" });
+  });
+
+  it("QA (FR-PLAN-063, FR-PLAN-065): a typed answer with a line break still sends one line per question, read back whole", () => {
+    const built = answersMessage(questions, [
+      { other: "Web first\nthen mobile" },
+      { options: ["5 min"] },
+      { options: ["SMS"] },
+    ]);
+    expect("message" in built && built.message.split("\n")).toHaveLength(3);
+    expect("message" in built && answeredIn(built.message, questions)).not.toBeNull();
+  });
+
+  it("TC-PLAN-100: a set with a question unanswered, an empty Other, or a wrong choice is refused", () => {
+    const refused = (answers: Parameters<typeof answersMessage>[1]) => "problem" in answersMessage(questions, answers);
+    expect(refused([{ options: ["Web"] }, { options: ["5 min"] }, null])).toBe(true);
+    expect(refused([{ options: ["Web"] }, { other: "  " }, { options: ["SMS"] }])).toBe(true);
+    expect(refused([{ options: ["Web", "Mobile"] }, { options: ["5 min"] }, { options: ["SMS"] }])).toBe(true);
+    expect(refused([{ options: ["Tablet"] }, { options: ["5 min"] }, { options: ["SMS"] }])).toBe(true);
+    expect(refused([{ options: ["Web"] }, { options: ["5 min"] }, { options: [] }])).toBe(true);
+    expect(refused([{ options: ["Web"] }, { other: "x".repeat(2001) }, { options: ["SMS"] }])).toBe(true);
+    expect(answerProblem(questions[0] as PlanQuestion, { options: ["Web"] })).toBeUndefined();
+  });
+
+  it("TC-PLAN-065: a sent answers message is read back per question; a message typed instead isn't", () => {
+    expect(answeredIn("Platform: Web\nSilence: 10 minutes\nChannels: Email, Push", questions)).toEqual([
+      "Web",
+      "10 minutes",
+      "Email, Push",
+    ]);
+    expect(answeredIn("Platform: Web\nSilence: 5 min\nChannels: an answer\non two lines", questions)?.[2]).toBe(
+      "an answer\non two lines",
+    );
+    expect(answeredIn("Let's talk about pricing first", questions)).toBeNull();
+  });
+
+  it("TC-PLAN-104: the terminal shows a question numbered, with recommended, descriptions and Other last", () => {
+    expect(renderQuestion(questions[2] as PlanQuestion, 2, 3)).toBe(
+      [
+        "Question 3/3 · Channels",
+        "How do we tell them?",
+        "  1. Email",
+        "     Daily digest",
+        "  2. SMS (recommended)",
+        "  3. Push",
+        "  4. Other",
+        "Choose one or more numbers, or type your own answer.",
+      ].join("\n"),
+    );
+  });
+
+  it("TC-PLAN-104: numbers choose, Other's number asks for text, text is Other, and wrong numbers are refused", () => {
+    const [platform, , channels] = questions as [PlanQuestion, PlanQuestion, PlanQuestion];
+    expect(parseQuestionInput("1", platform)).toEqual({ kind: "answer", answer: { options: ["Web"] } });
+    expect(parseQuestionInput("3", platform)).toEqual({ kind: "other" });
+    expect(parseQuestionInput("7", platform)).toMatchObject({
+      kind: "invalid",
+      problem: "Choose a number from 1 to 3.",
+    });
+    expect(parseQuestionInput("0", platform).kind).toBe("invalid");
+    expect(parseQuestionInput("1 2", platform)).toMatchObject({ kind: "invalid" });
+    expect(parseQuestionInput("1 3", channels)).toEqual({ kind: "answer", answer: { options: ["Email", "Push"] } });
+    expect(parseQuestionInput("1,2", channels)).toEqual({ kind: "answer", answer: { options: ["Email", "SMS"] } });
+    expect(parseQuestionInput("1 4", channels).kind).toBe("invalid");
+    expect(parseQuestionInput("Tablets, mostly", platform)).toEqual({
+      kind: "answer",
+      answer: { other: "Tablets, mostly" },
+    });
+    expect(parseQuestionInput("/back", platform)).toEqual({ kind: "back" });
+    expect(parseQuestionInput("", platform).kind).toBe("invalid");
+  });
+
+  it("TC-PLAN-105: the first turn tells the PM to ask with plan_ask, recommended first, not repeated in its text", () => {
+    for (const target of [{ kind: "new-roadmap" }, { kind: "new-project" }] as const) {
+      const prompt = renderPlanContext({
+        planId: "plan-1",
+        target,
+        overview: { roadmaps: [], unassigned: [] },
+        overviewPath: "o.md",
+        specsListPath: "r.md",
+      });
+      for (const part of [
+        "`plan_ask`: asks the user 1 to 4 questions as cards",
+        "the recommended option first",
+        "Don't repeat the questions or their options in your text",
+        "including the open questions of a proposal or brief, in the same turn as it",
+      ])
+        expect(prompt, `${target.kind}: ${part}`).toContain(part);
+    }
+  });
+
+  it("TC-PLAN-108: plan_ask and AskUserQuestion calls carry their questions in the conversation; refused ones don't", () => {
+    const call = (tool: string, input: unknown) =>
+      toPlanChatItems([{ kind: "tool-call", tool, text: JSON.stringify(input), at: null }])[0];
+    const asked = { planId: "plan-1", questions: [questions[0]] };
+    expect(call("mcp__luseen__plan_ask", asked)?.questions?.[0]?.header).toBe("Platform");
+    const refused = call("mcp__luseen__plan_ask", { planId: "plan-1", questions: [] });
+    expect(refused).toMatchObject({ questions: null, isError: true });
+    expect(
+      call("AskUserQuestion", { questions: [{ header: "Stack", question: "Which?", options: [{ label: "Node" }] }] })
+        ?.questions,
+    ).toEqual([
+      { header: "Stack", question: "Which?", multiSelect: false, options: [{ label: "Node", description: "" }] },
+    ]);
+    expect(call("Read", { file_path: "a.md" })?.questions).toBeNull();
   });
 });

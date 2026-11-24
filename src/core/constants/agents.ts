@@ -160,6 +160,16 @@ export const PLAN_LIMITS = {
   maxSuggestions: 4,
   maxSuggestionChars: 200,
   maxSources: 10,
+  /** FR-PLAN-062: what `plan_ask` takes, as Claude Code's own question tool does. */
+  maxQuestions: 4,
+  minQuestionOptions: 2,
+  maxQuestionOptions: 4,
+  maxQuestionHeaderChars: 12,
+  maxQuestionChars: 300,
+  maxOptionLabelChars: 60,
+  maxOptionDescriptionChars: 200,
+  /** FR-PLAN-063: an answer typed instead of an option. */
+  maxOtherAnswerChars: 2_000,
   /** The start of the first message, shown in session lists (FR-PLAN-031). */
   summaryChars: 80,
   /** A planning transcript entry is shown whole up to here: a 20,000-character message with its file list. */
@@ -188,8 +198,10 @@ export const PLAN_ID_SOURCE = "plan-[1-9]\\d{0,8}";
 export const PLAN_ID_PATTERN = new RegExp(`^${PLAN_ID_SOURCE}$`);
 /** FR-PLAN-005, FR-MCP-046: the planning tools a PM turn luseen drives may call. */
 export const PLAN_DRIVEN_TOOL_NAMES = ["plan_status", "plan_suggest", "plan_propose"] as const;
+/** FR-PLAN-062, FR-MCP-046: offered only to a PM turn luseen drives; in Claude Code the PM uses its own tool. */
+export const ASK_TOOL_NAME = "plan_ask";
 /** FR-PLAN-058: the planning tools every PM turn luseen drives can't go without. */
-export const PLAN_TURN_TOOL_NAMES = ["plan_suggest", "plan_propose"] as const;
+export const PLAN_TURN_TOOL_NAMES = [ASK_TOOL_NAME, "plan_suggest", "plan_propose"] as const;
 /** FR-MCP-048: offered only to a new-project session. */
 export const BRIEF_TOOL_NAME = "brief_propose";
 

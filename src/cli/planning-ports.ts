@@ -15,6 +15,7 @@ import { readTranscriptLines } from "../adapters/transcripts/transcript-reader.j
 import type { DecisionPorts, PlanningContext, PmCall, TurnPorts } from "../application/planning-session.js";
 import {
   AGENT_DENIED_TOOLS,
+  ASK_TOOL_NAME,
   BRIEF_TOOL_NAME,
   PLAN_DRIVEN_TOOL_NAMES,
   PLAN_LIMITS,
@@ -128,9 +129,11 @@ export interface PmSettings {
 /** FR-PLAN-005: the PM's tools, with only the planning tools of its own `luseen mcp --plan` server. */
 function pmCallOptions(settings: PmSettings, call: PmCall) {
   // FR-MCP-048: a new project's PM may also propose its brief.
-  const planTools = [...PLAN_DRIVEN_TOOL_NAMES, ...(call.session.project === null ? [] : [BRIEF_TOOL_NAME])].map(
-    (name) => `mcp__${MCP_SERVER_NAME}__${name}`,
-  );
+  const planTools = [
+    ...PLAN_DRIVEN_TOOL_NAMES,
+    ASK_TOOL_NAME,
+    ...(call.session.project === null ? [] : [BRIEF_TOOL_NAME]),
+  ].map((name) => `mcp__${MCP_SERVER_NAME}__${name}`);
   const sessionId = call.session.claudeSessionId;
   if (sessionId === null)
     throw new UsageError(`Planning session ${call.session.id} isn't linked to a Claude session yet.`);

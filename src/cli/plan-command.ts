@@ -24,6 +24,7 @@ import {
   changeRecord,
   lostConversation,
   newTurnCount,
+  pickAnswers,
   releaseSessionHold,
   resumeMessage,
   runTurn,
@@ -36,6 +37,8 @@ import { AgentSessionError, CancelledError, SessionClosedError, UsageError } fro
 import type { Effort, ModelChoice } from "../core/models.js";
 import {
   activitiesOfEvent,
+  answerProblem,
+  answersMessage,
   attachmentCountProblem,
   attachmentProblem,
   buildFirstTurnPrompt,
@@ -46,16 +49,21 @@ import {
   missingTarget,
   newPlanSession,
   parseChatInput,
+  parseQuestionInput,
   placeName,
   PROPOSE_NOW_MESSAGE,
+  renderQuestion,
   renderWaitingBrief,
   renderWaitingProposal,
   shownUserMessage,
   resumeCommands,
+  type ChatInput,
   type Holder,
   type PlanSession,
   type PlanTarget,
+  type QuestionAnswer,
   type StoredAttachment,
+  type WaitingQuestions,
 } from "../core/planning.js";
 import type { RoadmapOverview } from "../core/tasks.js";
 import { requireClaudeCli, requireDocuments } from "./agent-checks.js";
@@ -245,7 +253,8 @@ const BRIEF_CHOICES =
 function showReply(state: ChatState, reply: string, previousProposal: string | null): void {
   const { session, context } = state;
   const lines = [`\nPM › ${reply}`];
-  if (session.suggestions.length > 0) {
+  // FR-PLAN-008: questions are asked one at a time after the reply, in place of the suggestions.
+  if (session.questions === null && session.suggestions.length > 0) {
     lines.push("", ...session.suggestions.map((suggestion, index) => `  ${index + 1}. ${suggestion}`));
   }
   if (session.sources.length > 0) {
@@ -327,9 +336,84 @@ async function chat(state: ChatState): Promise<void> {
   }
 }
 
+/**
+ * Whether the user typed what the chat handles itself while questions wait: /approve, /cancel, /propose, or files
+ * (FR-PLAN-066). A number answers the question.
+ */
+function isChatCommand(typed: ChatInput): boolean {
+  return typed.kind === "message" ? typed.files.length > 0 : typed.kind !== "suggestion";
+}
+
+/**
+ * FR-PLAN-063, FR-PLAN-066, FR-PLAN-068: asks the waiting questions one at a time, from the first one not answered,
+ * keeps each answer, then sends them all. Returns what the user typed instead, such as /propose, for the chat to
+ * handle, or undefined once the answers are sent.
+ */
+async function answerQuestions(state: ChatState, waiting: WaitingQuestions): Promise<ChatInput | undefined> {
+  const { questions } = waiting;
+  const answers: (QuestionAnswer | null)[] = [...waiting.answers];
+  const isOpen = (at: number): boolean => {
+    const [question, answer] = [questions[at], answers[at] ?? null];
+    return question === undefined || answer === null || answerProblem(question, answer) !== undefined;
+  };
+  const firstOpen = questions.findIndex((_question, at) => isOpen(at));
+  // FR-PLAN-068: answers all picked elsewhere, such as in the GUI, are shown and sent only once the user agrees.
+  const isPickedElsewhere = firstOpen === -1;
+  let index = isPickedElsewhere ? questions.length : firstOpen;
+  for (;;) {
+    while (index < questions.length) {
+      const question = questions[index];
+      if (question === undefined) break;
+      state.context.reporter.notice(`\n${renderQuestion(question, index, questions.length)}`);
+      const typed = await readMessage("You ›");
+      const command = parseChatInput(typed);
+      if (isChatCommand(command)) return command;
+      const input = parseQuestionInput(typed, question);
+      if (input.kind === "back") {
+        index = Math.max(0, index - 1);
+        continue;
+      }
+      if (input.kind === "invalid") {
+        state.context.reporter.notice(input.problem);
+        continue;
+      }
+      const answer = input.kind === "answer" ? input.answer : { other: (await readMessage("Your answer ›")).trim() };
+      const problem = answerProblem(question, answer);
+      if (problem !== undefined) {
+        state.context.reporter.notice(problem);
+        continue;
+      }
+      answers[index] = answer;
+      state.session = await pickAnswers(decisionPorts(state.target, state.records), state.session.id, answers);
+      index += 1;
+    }
+    const built = answersMessage(questions, answers);
+    if ("problem" in built) throw new UsageError(built.problem);
+    state.context.reporter.notice(`\nYour answers:\n${built.message}`);
+    if (!isPickedElsewhere) {
+      await sendTurn(state, built.message);
+      return undefined;
+    }
+    const typed = await readMessage("Press Enter to send them, or /back to change the last one ›");
+    const command = parseChatInput(typed);
+    if (isChatCommand(command)) return command;
+    if (typed.trim() === "/back") {
+      index = questions.length - 1;
+      continue;
+    }
+    if (typed.trim() === "") {
+      await sendTurn(state, built.message);
+      return undefined;
+    }
+    state.context.reporter.notice("Press Enter to send your answers, or type /back to change one.");
+  }
+}
+
 async function chatTurns(state: ChatState): Promise<void> {
   for (;;) {
-    const typed = parseChatInput(await readMessage("You ›"));
+    const waiting = state.session.questions;
+    const typed = waiting === null ? parseChatInput(await readMessage("You ›")) : await answerQuestions(state, waiting);
+    if (typed === undefined) continue;
     if (typed.kind === "cancel") {
       const cancelled = await cancelSession(decisionPorts(state.target, state.records), state.session.id, ME);
       state.context.reporter.result(cancelled.message);

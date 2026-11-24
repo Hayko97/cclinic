@@ -360,6 +360,8 @@ export const NO_PLANNER: Planner = {
   newSession: NOT_PLANNING,
   send: NOT_PLANNING,
   proposeNow: NOT_PLANNING,
+  pick: NOT_PLANNING,
+  answer: NOT_PLANNING,
   stop: () => {
     throw new UsageError("Planning isn't part of this test.");
   },

@@ -11,6 +11,7 @@ import {
   planDesignSchema,
   SESSION_JOBS,
   STYLE_GUIDE_HEADERS,
+  planAnswersSchema,
   planMessageSchema,
   planOpenSchema,
   planRequestSchema,
@@ -370,6 +371,15 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
       }
       case "plan-propose":
         return planChange(ports, () => ports.planner.proposeNow());
+      case "plan-picks":
+      case "plan-answers": {
+        const parsed = planAnswersSchema.safeParse(await request.readBody());
+        if (!parsed.success) return json(HTTP_STATUS.badRequest, { error: firstMessage(parsed.error.issues) });
+        const { answers } = parsed.data;
+        return planChange(ports, () =>
+          route.name === "plan-picks" ? ports.planner.pick(answers) : ports.planner.answer(answers),
+        );
+      }
       case "plan-stop":
         return planChange(ports, () => {
           ports.planner.stop();

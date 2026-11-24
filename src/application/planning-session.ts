@@ -6,7 +6,10 @@ import { BRIEF_FILE, PLAN_LIMITS, PROJECT_DOCS_FOLDER } from "../core/constants/
 import { DOCUMENTS_FOLDER_NAME, TOOL_FOLDER_NAME } from "../core/constants/paths.js";
 import { AgentSessionError, SessionClosedError, UsageError } from "../core/errors.js";
 import {
+  ANSWER_LAST_MESSAGE,
   answerLastMessage,
+  answerProblem,
+  answersMessage,
   buildFirstTurnPrompt,
   checkProposal,
   FIRST_MESSAGE_MARKER,
@@ -21,7 +24,9 @@ import {
   type PlanSession,
   type PlanTarget,
   type ProjectState,
+  type QuestionAnswer,
   type WaitingProposal,
+  type WaitingQuestions,
 } from "../core/planning.js";
 import type { RoadmapOverview, Task } from "../core/tasks.js";
 
@@ -84,7 +89,7 @@ export async function approveProposal(ports: DecisionPorts, id: string): Promise
       saved = ports.save(session.target, session.proposal);
       const next: PlanSession =
         session.project === null
-          ? { ...session, status: "approved", holder: null, outcome: saved, updatedAt: ports.now() }
+          ? { ...session, status: "approved", holder: null, questions: null, outcome: saved, updatedAt: ports.now() }
           : afterRoadmap(session, session.project, saved, ports.now());
       return { save: next, value: { session: next, message: saved } };
     });
@@ -107,10 +112,62 @@ function afterRoadmap(session: PlanSession, project: ProjectState, saved: string
     ...session,
     ...(phase === "done" ? { status: "approved", holder: null } : {}),
     proposal: null,
+    questions: null,
     outcome: saved,
     project: { ...project, phase },
     updatedAt: now,
   };
+}
+
+/** Whether a message is luseen asking the PM to reply again or fix its proposal, so its questions still wait (FR-PLAN-063). */
+function isAskedAgain(message: string): boolean {
+  return (
+    message.startsWith(NUDGE_MESSAGE) ||
+    message.startsWith(ANSWER_LAST_MESSAGE) ||
+    message.startsWith(PROPOSAL_NO_LONGER_FITS)
+  );
+}
+
+function waitingQuestionsOf(session: PlanSession): WaitingQuestions {
+  if (session.status !== "open") throw new UsageError(`Planning session ${session.id} is ${session.status}.`);
+  if (session.questions === null) throw new UsageError("No questions are waiting for answers.");
+  return session.questions;
+}
+
+/** FR-PLAN-068: keeps the answers picked so far, so a reload or a resume shows them; null is no answer yet. */
+export async function pickAnswers(
+  ports: Pick<DecisionPorts, "records" | "now">,
+  id: string,
+  answers: readonly (QuestionAnswer | null)[],
+): Promise<PlanSession> {
+  return changeRecord(ports.records, id, (current) => {
+    const waiting = waitingQuestionsOf(current);
+    if (answers.length !== waiting.questions.length)
+      throw new UsageError(`Give an answer, or null, for each of the ${waiting.questions.length} questions.`);
+    for (const [index, answer] of answers.entries()) {
+      const question = waiting.questions[index];
+      // A typed answer is kept while it's written, so only its length is checked here.
+      const problem =
+        answer === null || question === undefined || ("other" in answer && answer.other.trim() === "")
+          ? undefined
+          : answerProblem(question, answer);
+      if (problem !== undefined) throw new UsageError(problem);
+    }
+    return { ...current, questions: { ...waiting, answers: [...answers] }, updatedAt: ports.now() };
+  });
+}
+
+/** FR-PLAN-063: the message that sends the user's answers to the waiting questions, once each one is answered. */
+export async function answersToSend(
+  ports: Pick<DecisionPorts, "records">,
+  id: string,
+  answers: readonly (QuestionAnswer | null)[],
+): Promise<string> {
+  const session = await ports.records.read(id);
+  if (session === undefined) throw new UsageError(`There's no planning session ${id}.`);
+  const built = answersMessage(waitingQuestionsOf(session).questions, answers);
+  if ("problem" in built) throw new UsageError(built.problem);
+  return built.message;
 }
 
 /** FR-PLAN-032: takes the session for `holder`, or says where it's held. */
@@ -164,6 +221,7 @@ export async function cancelSession(
       status: "cancelled",
       holder: null,
       proposal: null,
+      questions: null,
       pendingFirstMessage: null,
       unansweredMessage: null,
       outcome: message,
@@ -247,6 +305,8 @@ export async function runTurn(ports: TurnPorts, id: string, message: string, cou
       ...current,
       // FR-PLAN-031: a proposal that no longer fits can't be approved once the PM is told to fix it.
       proposal: message.startsWith(PROPOSAL_NO_LONGER_FITS) ? null : current.proposal,
+      // FR-PLAN-063: any message the user sends answers or clears them; luseen's requests to reply keep them.
+      questions: isAskedAgain(message) ? current.questions : null,
       suggestions: [],
       sources: [],
       isAwaitingReply: true,

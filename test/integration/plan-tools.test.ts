@@ -302,12 +302,67 @@ describe("planning tools in Claude Code", () => {
 });
 
 describe("luseen mcp --plan", () => {
+  it("TC-PLAN-099: plan_ask names the field it rejects, records valid questions as waiting, and replaces them", async () => {
+    const root = project();
+    const session = await drivenSession(root);
+    const { call } = await connect(root, { plan: session.id, answers: [] });
+    const option = (label: string, extra: Record<string, unknown> = {}) => ({ label, description: "", ...extra });
+    const question = (header: string, extra: Record<string, unknown> = {}) => ({
+      header,
+      question: `About ${header}?`,
+      multiSelect: false,
+      options: [option("Web"), option("Mobile")],
+      ...extra,
+    });
+    for (const [questions, field] of [
+      [[], "questions"],
+      [["A", "B", "C", "D", "E"].map((header) => question(header)), "questions"],
+      [[question("x".repeat(13))], "header"],
+      [[question("Same"), question("Same")], "header"],
+      [[question("One", { options: [option("Web")] })], "options"],
+      [[question("Five", { options: ["a", "b", "c", "d", "e"].map((label) => option(label)) })], "options"],
+      [[question("Twice", { options: [option("Web"), option("Web")] })], "label"],
+      [
+        [question("Two", { options: [option("A", { recommended: true }), option("B", { recommended: true })] })],
+        "options",
+      ],
+      [[question("Long", { options: [option("x".repeat(61)), option("B")] })], "label"],
+    ] as const) {
+      const refused = await call("plan_ask", { planId: session.id, questions });
+      expect(refused.isError, JSON.stringify(questions).slice(0, 60)).toBe(true);
+      expect(String(refused["message"])).toContain(field);
+      expect((await openPlanStore(root).read(session.id))?.questions).toBeNull();
+    }
+    const asked = [
+      question("Platform", { options: [option("Web", { recommended: true }), option("Mobile")] }),
+      question("Channels", { multiSelect: true, options: [option("Email"), option("SMS"), option("Push")] }),
+    ];
+    expect(await call("plan_ask", { planId: session.id, questions: asked })).toMatchObject({
+      status: "shown",
+      isError: false,
+      message: expect.stringContaining("End your turn") as unknown,
+    });
+    const waiting = (await openPlanStore(root).read(session.id))?.questions;
+    expect(waiting?.questions.map((item) => item.header)).toEqual(["Platform", "Channels"]);
+    expect(waiting?.answers).toEqual([null, null]);
+    await call("plan_ask", { planId: session.id, questions: [question("Budget")] });
+    expect((await openPlanStore(root).read(session.id))?.questions?.questions.map((item) => item.header)).toEqual([
+      "Budget",
+    ]);
+  });
+
+  it("TC-PLAN-099 (host): Claude Code's own server doesn't offer plan_ask", async () => {
+    const { client } = await connect(project());
+    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain("plan_ask");
+  });
+
   it("TC-MCP-075: serves only the planning tools of its session, never asks, and refuses others", async () => {
     const root = project();
     const session = await drivenSession(root);
     const other = await drivenSession(root);
     const { client, call } = await connect(root, { plan: session.id, answers: [] });
     expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([
+      "plan_ask",
       "plan_propose",
       "plan_status",
       "plan_suggest",

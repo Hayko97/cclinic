@@ -463,6 +463,349 @@ function proposalCard(open) {
   );
 }
 
+/** FR-PLAN-063: an answer as the PM is sent it; the server builds the same text with answersMessage in the core. */
+function answerText(question, answer) {
+  if (answer === null || answer === undefined) return null;
+  if ("other" in answer) return answer.other.replace(/\s+/g, " ").trim();
+  return question.options
+    .map((option) => option.label)
+    .filter((label) => answer.options.includes(label))
+    .join(", ");
+}
+
+function isAnswered(question, answer) {
+  if (answer === null || answer === undefined) return false;
+  if ("other" in answer) return answer.other.trim() !== "";
+  return answer.options.length > 0 && (question.multiSelect || answer.options.length === 1);
+}
+
+/**
+ * FR-PLAN-064, FR-PLAN-068: the waiting questions' card as this page has it: the tab shown, the answers picked (saved
+ * on the server as they're picked), and the text typed for Other. Kept across redraws, and taken from the server's
+ * picks when new questions arrive.
+ */
+function askState(open) {
+  const key = `${open.id}:${open.questions.askedAt}`;
+  if (state.ask?.key !== key) {
+    const answers = open.questions.answers.map((answer) => answer ?? null);
+    const firstOpen = open.questions.questions.findIndex((question, index) => !isAnswered(question, answers[index]));
+    state.ask = {
+      key,
+      answers,
+      other: answers.map((answer) => (answer !== null && "other" in answer ? answer.other : "")),
+      // Other is chosen but its text isn't confirmed yet.
+      isOtherOpen: answers.map((answer) => answer !== null && "other" in answer),
+      tab: firstOpen === -1 ? open.questions.questions.length : firstOpen,
+      isSending: false,
+    };
+  }
+  return state.ask;
+}
+
+/** Saves the picks in order, one request after another, so an older pick never lands last (FR-PLAN-068). */
+function savePicks(ask) {
+  const answers = [...ask.answers];
+  ask.saving = (ask.saving ?? Promise.resolve()).then(() => call("/api/plan/picks", { answers }));
+}
+
+/** Moves to the next question not answered, or to the review once all are. */
+function nextTab(questions, ask, from) {
+  const later = questions.findIndex((question, index) => index > from && !isAnswered(question, ask.answers[index]));
+  if (later !== -1) return later;
+  const any = questions.findIndex((question, index) => !isAnswered(question, ask.answers[index]));
+  return any === -1 ? questions.length : any;
+}
+
+function focusLater(id) {
+  requestAnimationFrame(() => byId(id)?.focus());
+}
+
+/** FR-PLAN-064: arrow keys move between a question's options; Space or Enter chooses (the browser clicks it). */
+function moveWithArrows(event) {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  const options = [...event.currentTarget.querySelectorAll("[data-plan-option]")];
+  const at = options.indexOf(document.activeElement);
+  options[(at + step + options.length) % options.length]?.focus();
+}
+
+/** One option row: its label, its description, and a Recommended badge (FR-PLAN-064). */
+function optionRow({ id, role, isChosen, isFocusable, label, description, isRecommended, onChoose }) {
+  return element(
+    "button",
+    {
+      type: "button",
+      id,
+      role,
+      className: "plan-ask-option",
+      "aria-checked": String(isChosen),
+      tabindex: isFocusable ? "0" : "-1",
+      "data-plan-option": "",
+      onClick: onChoose,
+    },
+    element("span", { className: "plan-ask-mark", "aria-hidden": "true" }),
+    element(
+      "span",
+      { className: "plan-ask-text" },
+      element(
+        "span",
+        { className: "plan-ask-label" },
+        label,
+        isRecommended ? element("span", { className: "plan-ask-badge" }, "Recommended") : null,
+      ),
+      description === "" ? null : element("span", { className: "plan-ask-description" }, description),
+    ),
+  );
+}
+
+/** FR-PLAN-064: one question: its text, its options, and Other with its text field. */
+function questionPanel(open, ask, index) {
+  const questions = open.questions.questions;
+  const question = questions[index];
+  const answer = ask.answers[index];
+  const chosen = answer !== null && "options" in answer ? answer.options : [];
+  const isOther = ask.isOtherOpen[index];
+  const role = question.multiSelect ? "checkbox" : "radio";
+  const choose = (label) => () => {
+    ask.isOtherOpen[index] = false;
+    if (question.multiSelect) {
+      const next = chosen.includes(label) ? chosen.filter((item) => item !== label) : [...chosen, label];
+      ask.answers[index] = next.length === 0 ? null : { options: next };
+    } else {
+      ask.answers[index] = { options: [label] };
+      ask.tab = nextTab(questions, ask, index);
+      focusLater(ask.tab === questions.length ? "plan-ask-send" : `plan-ask-option-${ask.tab}-0`);
+    }
+    savePicks(ask);
+    draw();
+  };
+  const chooseOther = () => {
+    ask.isOtherOpen[index] = !(question.multiSelect && isOther);
+    ask.answers[index] = ask.isOtherOpen[index] && ask.other[index].trim() !== "" ? { other: ask.other[index] } : null;
+    savePicks(ask);
+    draw();
+    if (ask.isOtherOpen[index]) focusLater(`plan-ask-other-${index}`);
+  };
+  const confirmOther = () => {
+    if (ask.other[index].trim() === "") return;
+    ask.answers[index] = { other: ask.other[index].trim() };
+    ask.tab = nextTab(questions, ask, index);
+    savePicks(ask);
+    draw();
+    focusLater(ask.tab === questions.length ? "plan-ask-send" : `plan-ask-option-${ask.tab}-0`);
+  };
+  const firstChosen = Math.max(
+    0,
+    question.options.findIndex((option) => chosen.includes(option.label)),
+  );
+  const options = question.options.map((option, at) =>
+    optionRow({
+      id: `plan-ask-option-${index}-${at}`,
+      role,
+      isChosen: chosen.includes(option.label),
+      isFocusable: !isOther && at === firstChosen,
+      label: option.label,
+      description: option.description,
+      isRecommended: option.recommended === true,
+      onChoose: choose(option.label),
+    }),
+  );
+  options.push(
+    optionRow({
+      id: `plan-ask-option-${index}-other`,
+      role,
+      isChosen: isOther,
+      isFocusable: isOther,
+      label: "Other",
+      description: "Type your own answer",
+      isRecommended: false,
+      onChoose: chooseOther,
+    }),
+  );
+  const otherField = isOther
+    ? element("textarea", {
+        id: `plan-ask-other-${index}`,
+        className: "plan-ask-other",
+        rows: "2",
+        maxlength: "2000",
+        "aria-label": `Your answer to ${question.header}`,
+        placeholder: "Your answer… (Enter to confirm)",
+        onInput: (event) => {
+          ask.other[index] = event.currentTarget.value;
+        },
+        onKeydown: (event) => {
+          if (event.key !== "Enter" || event.shiftKey) return;
+          event.preventDefault();
+          confirmOther();
+        },
+      })
+    : null;
+  if (otherField !== null) otherField.value = ask.other[index];
+  const canGoOn = question.multiSelect ? isAnswered(question, ask.answers[index]) || isOther : isOther;
+  return element(
+    "div",
+    { role: "tabpanel", id: `plan-ask-panel-${index}`, "aria-labelledby": `plan-ask-tab-${index}` },
+    element("p", { className: "plan-ask-question", id: `plan-ask-question-${index}` }, question.question),
+    question.multiSelect ? element("p", { className: "muted plan-ask-hint" }, "Choose one or more.") : null,
+    element(
+      "div",
+      {
+        role: question.multiSelect ? "group" : "radiogroup",
+        className: "plan-ask-options",
+        "aria-labelledby": `plan-ask-question-${index}`,
+        onKeydown: moveWithArrows,
+      },
+      ...options,
+    ),
+    otherField,
+    canGoOn
+      ? element(
+          "div",
+          { className: "actions" },
+          button(
+            "Next",
+            isOther
+              ? confirmOther
+              : () => {
+                  ask.tab = nextTab(questions, ask, index);
+                  draw();
+                  focusLater(ask.tab === questions.length ? "plan-ask-send" : `plan-ask-option-${ask.tab}-0`);
+                },
+          ),
+        )
+      : null,
+  );
+}
+
+/** FR-PLAN-063, FR-PLAN-065: sends the answers, shown at once as the user's message, as send() does. */
+async function sendAnswers(open, ask) {
+  const questions = open.questions.questions;
+  const text = questions.map((question, index) => `${question.header}: ${answerText(question, ask.answers[index])}`);
+  ask.isSending = true;
+  clearPending();
+  state.pending = {
+    text: text.join("\n"),
+    uploads: [],
+    at: new Date().toISOString(),
+    planId: open.id,
+    shownCount: userMessageCount(open.id),
+  };
+  state.isSending = true;
+  state.isFollowing = true;
+  draw();
+  // The picks go first, so none of them reaches the server after the answers cleared the questions.
+  await ask.saving;
+  const reply = await call("/api/plan/answers", { answers: ask.answers });
+  state.isSending = false;
+  ask.isSending = false;
+  if (reply === undefined) state.pending = null;
+  draw();
+}
+
+/** FR-PLAN-064: the review of every answer, with Send answers. */
+function reviewPanel(open, ask) {
+  const questions = open.questions.questions;
+  return element(
+    "div",
+    { role: "tabpanel", id: "plan-ask-panel-review", "aria-labelledby": "plan-ask-tab-review" },
+    answerList(questions.map((question, index) => [question.header, answerText(question, ask.answers[index])])),
+    element(
+      "div",
+      { className: "actions" },
+      button("Send answers", () => void sendAnswers(open, ask), "primary", {
+        id: "plan-ask-send",
+        disabled: ask.isSending,
+      }),
+      element("span", { className: "muted" }, "Choose a question above to change its answer"),
+    ),
+  );
+}
+
+function answerList(rows) {
+  return element(
+    "dl",
+    { className: "plan-ask-answers" },
+    ...rows.flatMap(([header, answer]) => [element("dt", {}, header), element("dd", {}, answer ?? "Not answered")]),
+  );
+}
+
+/**
+ * FR-PLAN-064: the waiting questions as one card, in the style of Claude Code's question picker: a tab per question,
+ * one question at a time, then a review with Send answers.
+ */
+function questionCard(open) {
+  const ask = askState(open);
+  const questions = open.questions.questions;
+  const isReview = ask.tab >= questions.length;
+  const isComplete = questions.every((question, index) => isAnswered(question, ask.answers[index]));
+  const tab = (index, label, isDone) =>
+    element(
+      "button",
+      {
+        type: "button",
+        role: "tab",
+        id: index === null ? "plan-ask-tab-review" : `plan-ask-tab-${index}`,
+        className: "plan-ask-tab",
+        "aria-selected": String(index === null ? isReview : ask.tab === index),
+        "aria-controls": index === null ? "plan-ask-panel-review" : `plan-ask-panel-${index}`,
+        "aria-label": isDone ? `${label}, answered` : label,
+        onClick: () => {
+          ask.tab = index ?? questions.length;
+          draw();
+        },
+      },
+      isDone ? element("span", { className: "plan-ask-done", "aria-hidden": "true" }, "✓") : null,
+      label,
+    );
+  return element(
+    "section",
+    { className: "plan-card plan-ask", "aria-label": "Questions from the PM" },
+    element("p", { className: "plan-card-kind" }, questions.length === 1 ? "Question" : "Questions"),
+    element(
+      "div",
+      { role: "tablist", className: "plan-ask-tabs", "aria-label": "Questions" },
+      ...questions.map((question, index) => tab(index, question.header, isAnswered(question, ask.answers[index]))),
+      isComplete ? tab(null, "Review", false) : null,
+    ),
+    isReview && isComplete ? reviewPanel(open, ask) : questionPanel(open, ask, Math.min(ask.tab, questions.length - 1)),
+  );
+}
+
+/**
+ * FR-PLAN-065, FR-PLAN-068: questions asked earlier, read-only: the answers sent, "Not answered" when a message was
+ * sent instead, or, for questions asked in Claude Code, the answers given there or that they're still waiting.
+ */
+function askedCard(questions, answers, status) {
+  return element(
+    "section",
+    { className: "plan-card plan-ask is-done", "aria-label": `Questions from the PM, ${status.toLowerCase()}` },
+    element("p", { className: "plan-card-kind" }, status),
+    answerList(questions.map((question, index) => [question.header || question.question, answers?.[index] ?? null])),
+  );
+}
+
+/** FR-PLAN-065: what a sent message answered of each question; the core's answeredIn reads it the same way. */
+function answeredIn(text, questions) {
+  const lines = text.split("\n");
+  if (lines.length < questions.length) return null;
+  const answered = [];
+  for (const [index, question] of questions.entries()) {
+    const prefix = `${question.header}: `;
+    const line = index === questions.length - 1 ? lines.slice(index).join("\n") : lines[index];
+    if (!line.startsWith(prefix)) return null;
+    answered.push(line.slice(prefix.length));
+  }
+  return answered;
+}
+
+/** FR-PLAN-068: the answers Claude Code's question tool reports, as `"<question>"="<answer>"`, by question. */
+function claudeAnswers(resultText, questions) {
+  const given = new Map([...resultText.matchAll(/"([^"]*)"="([^"]*)"/g)].map((match) => [match[1], match[2]]));
+  const answers = questions.map((question) => given.get(question.question) ?? null);
+  return answers.every((answer) => answer === null) ? null : answers;
+}
+
 /** FR-PLAN-053: a new project's first roadmap, saved by the setup. */
 function savedRoadmapCard(outcome) {
   return element(
@@ -691,6 +1034,11 @@ function newestSuggestions(open) {
 
 /** FR-PLAN-007: the plan_suggest calls whose result came back without an error; a refused call offers nothing. */
 function acceptedSuggestCalls(items) {
+  return acceptedCalls(items, /plan_suggest$/);
+}
+
+/** The calls of a planning tool whose result came back without an error. */
+function acceptedCalls(items, toolPattern) {
   const refused = new Set();
   for (const item of items) {
     if (item.kind !== "result" || item.toolUseId === null) continue;
@@ -700,7 +1048,7 @@ function acceptedSuggestCalls(items) {
     items.filter(
       (item) =>
         item.kind === "activity" &&
-        /plan_suggest$/.test(item.tool ?? "") &&
+        toolPattern.test(item.tool ?? "") &&
         !item.isError &&
         // A call whose result isn't written yet counts, as Claude Code writes the result right after it.
         (item.toolUseId === null || !refused.has(item.toolUseId)),
@@ -728,6 +1076,10 @@ function conversation(open) {
   const items = state.itemsPlanId === open.id ? state.items : [];
   const proposals = items.filter((item) => item.kind === "activity" && /plan_propose$/.test(item.tool ?? ""));
   const lastProposal = proposals.at(-1);
+  // FR-PLAN-064: the waiting questions are the newest accepted plan_ask call's, shown as the live card below.
+  const asks = acceptedCalls(items, /plan_ask$/);
+  const isAsking = open.questions !== null && open.status === "open";
+  const waitingAsk = isAsking ? [...asks].at(-1) : undefined;
   const nodes = [];
   // FR-PLAN-037: a turn runs from one message sent to the PM to the next; its PM messages show the sources its
   // plan_suggest call gave, wherever the call sits in the turn, and only those.
@@ -748,6 +1100,10 @@ function conversation(open) {
     // FR-PLAN-038: a tool's result is folded into its activity row. Suggestions show as buttons, not as a row.
     if (item.kind === "result" && items[index - 1]?.kind === "activity") return;
     if (item.kind === "activity" && /plan_suggest$/.test(item.tool ?? "")) return;
+    if (item.kind === "activity" && item.questions !== null && (asks.has(item) || item.tool === "AskUserQuestion")) {
+      if (item !== waitingAsk) nodes.push(askedNode(open, items, index));
+      return;
+    }
     const result = item.kind === "activity" && items[index + 1]?.kind === "result" ? items[index + 1] : undefined;
     nodes.push(
       itemNode(item, {
@@ -759,6 +1115,10 @@ function conversation(open) {
     );
   });
   if (open.proposal !== null && open.status === "open") nodes.push(proposalCard(open));
+  // FR-PLAN-067: under the proposal; while a turn runs, the PM has the answers already.
+  const isRunning = state.view?.turn !== null && state.view?.turn !== undefined;
+  if (isAsking && !isRunning)
+    nodes.push(open.heldBy !== null && !open.isHeldHere ? heldAskCard(open) : questionCard(open));
   const project = open.project ?? null;
   if (project?.brief != null && open.status === "open") nodes.push(briefCard(open));
   const step = state.view?.step ?? null;
@@ -789,6 +1149,35 @@ function conversation(open) {
   if (open.status !== "open" && open.outcome !== null && project?.summary == null)
     nodes.push(element("p", { className: "plan-outcome", role: "status" }, open.outcome));
   return nodes;
+}
+
+/** FR-PLAN-065, FR-PLAN-068: questions asked earlier, with what was answered. */
+function askedNode(open, items, index) {
+  const item = items[index];
+  if (item.tool === "AskUserQuestion") {
+    const result = items[index + 1]?.kind === "result" ? items[index + 1] : undefined;
+    return result === undefined
+      ? askedCard(item.questions, null, "Waiting for an answer in Claude Code")
+      : answeredCard(item.questions, claudeAnswers(result.text, item.questions));
+  }
+  const reply = items.slice(index + 1).find((later) => later.kind === "user" || later.repeats);
+  // Answers just sent show at once, as the message does (FR-PLAN-060).
+  const text = reply === undefined ? (pendingShown(open)?.text ?? null) : (reply.repeats ?? reply).text;
+  return answeredCard(item.questions, text === null ? null : answeredIn(text, item.questions));
+}
+
+function answeredCard(questions, answers) {
+  return askedCard(questions, answers, answers === null ? "Not answered" : "Answered");
+}
+
+/** FR-PLAN-064: waiting questions another place drives, shown with the answers picked there so far. */
+function heldAskCard(open) {
+  const { questions, answers } = open.questions;
+  return askedCard(
+    questions,
+    questions.map((question, index) => answerText(question, answers[index])),
+    "Waiting for answers",
+  );
 }
 
 /** FR-PLAN-038: a spinner, what's happening and for how long, and the newest activity. */
@@ -947,7 +1336,15 @@ function drawLog() {
         "small jump-latest",
       );
   log.classList.toggle("is-empty", open === null && !starting);
+  // Redrawn as the conversation changes, so a question card being answered keeps its focus and typed text.
+  const focused = log.contains(document.activeElement) ? document.activeElement : null;
+  const selection = focused?.tagName === "TEXTAREA" ? [focused.selectionStart, focused.selectionEnd] : null;
   log.replaceChildren(...nodes, ...noticeNodes(), jump ?? []);
+  const refocus = focused?.id ? byId(focused.id) : null;
+  if (refocus !== null && refocus !== focused) {
+    refocus.focus({ preventScroll: true });
+    if (selection !== null) refocus.setSelectionRange(...selection);
+  }
   // FR-PLAN-040: new messages are followed only while the conversation is at its bottom.
   if (state.isFollowing) log.scrollTop = log.scrollHeight;
   else log.scrollTop = top;
@@ -1017,7 +1414,11 @@ function draw() {
   drawLog();
 
   const suggestions = byId("plan-suggestions");
-  const shown = open !== null && !isRunning && !isHeldElsewhere && !isClosed ? newestSuggestions(open) : [];
+  // FR-PLAN-037: suggestions show only while no questions wait.
+  const shown =
+    open !== null && !isRunning && !isHeldElsewhere && !isClosed && open.questions === null
+      ? newestSuggestions(open)
+      : [];
   suggestions.hidden = shown.length === 0;
   suggestions.replaceChildren(
     ...shown.map((suggestion) => button(suggestion, () => void send(suggestion), "plan-suggestion")),
@@ -1034,7 +1435,9 @@ function draw() {
         ? "Session closed. Choose New session."
         : open === null
           ? "Describe your idea…"
-          : "Reply to the PM…";
+          : open.questions !== null
+            ? "Or reply instead of answering the questions…"
+            : "Reply to the PM…";
   byId("plan-chips").replaceChildren(
     ...state.uploads.map((upload) =>
       fileChip(upload.name, upload.kind, () => removeUpload(upload), { uploadId: upload.id }),
