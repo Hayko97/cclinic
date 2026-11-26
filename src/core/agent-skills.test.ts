@@ -224,7 +224,7 @@ describe("agent workflow", () => {
       "`refine-spec`",
       "`create-spec`",
       "Add a test case that reproduces it",
-      "offer the user three options, and stop until they choose one",
+      "offer the user three options on a card, and stop until they choose one",
       "Don't change production code until they clearly approve",
       "`implement-spec`",
       "`write-code`",
@@ -234,7 +234,7 @@ describe("agent workflow", () => {
       "say which stage was skipped",
       "run `luseen` first",
       "stop at stage 2",
-      "ask whether to commit",
+      "ask on a card whether to commit",
       "Only if they agree",
       "spec, code and tests for this change together",
       "referencing the requirement IDs",
@@ -278,7 +278,7 @@ describe("agent workflow", () => {
       "show the preview if it can start, and don't ask for approval",
       "Show a preview",
       "test it by hand",
-      "Ask the user to approve",
+      "Ask the user on a card to approve",
     ].map((text) => stage3.indexOf(text));
     expect(order.every((position) => position >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((left, right) => left - right));
@@ -476,7 +476,7 @@ describe("product engineer and tasks", () => {
     for (const text of [
       "On every prompt, first run `luseen tasks list --json`",
       "the prompt isn't about one of them",
-      "wait for the user to choose",
+      "ask the user on a card to choose",
       "work on one of them",
       "remove it with `luseen tasks remove <id>` and continue with the prompt",
       "keep it and continue with the prompt",
@@ -529,7 +529,7 @@ describe("review doc", () => {
 
   it("TC-INSTR-050: stage 2 ends with approve, refine or review-doc, and waits", () => {
     const review = stage("**2.", "**3.");
-    expect(review).toContain("offer the user three options, and stop until they choose one");
+    expect(review).toContain("offer the user three options on a card, and stop until they choose one");
     expect(review.match(/^- \*\*`[a-z-]+`:\*\*/gm)).toEqual([
       "- **`approve`:**",
       "- **`refine`:**",
@@ -781,7 +781,7 @@ describe("code review", () => {
     const stage4 = AGENT_WORKFLOW.slice(AGENT_WORKFLOW.indexOf("**4. Ask"));
     expect(stage4.indexOf("state any `blocking` or `should-fix` review finding that's still open")).toBeGreaterThan(-1);
     expect(stage4.indexOf("state any `blocking` or `should-fix` review finding that's still open")).toBeLessThan(
-      stage4.indexOf("ask whether to commit it"),
+      stage4.indexOf("ask on a card whether to commit it"),
     );
   });
 
@@ -919,7 +919,7 @@ describe("problems left for later", () => {
   it("TC-INSTR-065: lists saved tasks and asks which other issues to save, without counting it as approval", () => {
     for (const text of [
       "list the tasks saved with their IDs",
-      "list the `nit` findings left and the findings you disagreed with, and ask the user which of them, or anything else, to save as tasks for later, and save only those they choose",
+      "list the `nit` findings left and the findings you disagreed with, and ask the user on a card which of them, or anything else, to save as tasks for later, and save only those they choose",
       "This question isn't approval",
       "In an unattended run, don't ask it, and don't save those",
     ]) {
@@ -942,5 +942,65 @@ describe("problems left for later", () => {
     expect(reviewer).toContain(
       "as follow-ups, each with its file and line and what's wrong, so it can be saved as a task. They don't affect the verdict. Don't save tasks yourself.",
     );
+  });
+});
+
+describe("question cards (FR-INSTR-043, FR-INSTR-044)", () => {
+  const cards = AGENT_WORKFLOW.slice(
+    AGENT_WORKFLOW.indexOf("**Ask with question cards.**"),
+    AGENT_WORKFLOW.indexOf("**0."),
+  );
+
+  it("TC-INSTR-070: every question with options is a card, with what's decided just before it", () => {
+    for (const text of [
+      "Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`",
+      "a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it",
+      "Put what the user is deciding just before the card, in your text: what changed, the review link or path, the steps to test",
+      "the open-task choice, which spec a change belongs to, the spec options, the implementation approval, which findings to save as tasks, and the commit",
+      "Only if your tool has no question tool, list the options in your text",
+      "It applies with the luseen MCP tools too, except the spec options, the implementation approval and the commit, which the tool asks",
+    ])
+      expect(cards).toContain(text);
+  });
+
+  it("TC-INSTR-071: each stage's choice says to ask it on a card", () => {
+    const stage = (from: string, to: string) =>
+      AGENT_WORKFLOW.slice(AGENT_WORKFLOW.indexOf(from), AGENT_WORKFLOW.indexOf(to));
+    expect(stage("**0.", "**1.")).toContain("ask the user on a card to choose");
+    expect(stage("**1.", "**2.")).toContain("If it could be more than one, or none clearly fits, ask on a card");
+    expect(stage("**2.", "**3.")).toContain("offer the user three options on a card");
+    const stage3 = stage("**3.", "**4.");
+    expect(stage3).toContain("Ask the user on a card to approve the implementation or request changes");
+    expect(stage3).toContain("ask the user on a card which of them, or anything else, to save as tasks for later");
+    expect(AGENT_WORKFLOW.slice(AGENT_WORKFLOW.indexOf("**4."))).toContain("ask on a card whether to commit it");
+  });
+
+  it("TC-INSTR-072: a luseen ask-user card is shown unchanged, then the tool is called again", () => {
+    const tools = AGENT_WORKFLOW.slice(
+      AGENT_WORKFLOW.indexOf("**With the luseen MCP tools.**"),
+      AGENT_WORKFLOW.indexOf("**Ask with"),
+    );
+    expect(tools).toContain(
+      "When a tool replies `ask-user` with a card, ask the user with exactly that card, unchanged, then call the same tool again",
+    );
+    expect(tools).toContain(
+      "With the tools, the spec options, the implementation approval and the commit are asked only by the tool, through `workflow_advance`: don't ask them with a card of your own first, so the user is asked once",
+    );
+  });
+
+  it("TC-INSTR-073: the section with the card rules stays under 200 lines", () => {
+    expect(renderAgentsBlock(".luseen/sdd").split("\n").length).toBeLessThan(200);
+  });
+
+  it("TC-INSTR-070, TC-INSTR-072, TC-INSTR-073: the rendered section keeps the card rules for any docs path", () => {
+    for (const docs of ["docs", ".luseen/sdd", "a/very/long/nested/docs/path"]) {
+      const block = renderAgentsBlock(docs);
+      expect(block).toContain("**Ask with question cards.** Ask every question that has options as a question card");
+      expect(block).toContain("Only if your tool has no question tool, list the options in your text");
+      expect(block).toContain(
+        "When a tool replies `ask-user` with a card, ask the user with exactly that card, unchanged, then call the same tool again",
+      );
+      expect(block.split("\n").length).toBeLessThan(200);
+    }
   });
 });

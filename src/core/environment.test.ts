@@ -118,7 +118,7 @@ describe("the local-env skill", () => {
   it("TC-ENV-041: the workflow and implement-spec require a preview before asking for approval", () => {
     const stage3 = AGENT_WORKFLOW.slice(AGENT_WORKFLOW.indexOf("**3. Implement"), AGENT_WORKFLOW.indexOf("**4. Ask"));
     expect(stage3.indexOf("real results")).toBeLessThan(stage3.indexOf("`local-env`"));
-    expect(stage3.indexOf("`local-env`")).toBeLessThan(stage3.indexOf("Ask the user to approve"));
+    expect(stage3.indexOf("`local-env`")).toBeLessThan(stage3.indexOf("Ask the user on a card to approve"));
     expect(stage3).toContain(".luseen/environment/environment.json");
     expect(stage3).toContain("A server you start yourself doesn't count");
     const body = AGENT_SKILLS.find((skill) => skill.name === "implement-spec")?.body ?? "";
