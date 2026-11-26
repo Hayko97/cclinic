@@ -98,6 +98,10 @@ const pendingSchema = z.strictObject({
   answers: z.array(z.string()),
   answer: z.string().nullable(),
   notes: z.string().nullable(),
+  /** FR-MCP-059: asked as a question card. Older states have none. */
+  isCard: z.boolean().optional(),
+  /** FR-MCP-061: the card that gave `answer`, checked against its session's transcript (FR-MCP-062). */
+  cardAnswer: z.strictObject({ toolUseId: z.string(), sessionId: z.string() }).nullable().optional(),
 });
 
 /** The saved state of one change. Parsed when read, so a damaged file is refused rather than trusted. */
@@ -203,6 +207,7 @@ export const hookInputSchema = z.object({
   transcript_path: z.string().min(1),
   cwd: z.string().min(1),
   tool_name: z.string().optional(),
+  tool_use_id: z.string().optional(),
   tool_input: z.unknown().optional(),
   tool_response: z.unknown().optional(),
 });
@@ -749,7 +754,7 @@ export function answerPending(state: WorkflowState, answer: string, notes: strin
   if (state.pending === null) return { refusal: "No question is waiting." };
   if (!state.pending.answers.includes(answer)) return { refusal: `"${answer}" isn't one of the answers.` };
   return {
-    state: touch({ ...state, pending: { ...state.pending, answer, notes } }, now),
+    state: touch({ ...state, pending: { ...state.pending, answer, notes, cardAnswer: null } }, now),
     message: `Recorded "${answer}". The agent picks it up on its next call.`,
   };
 }
@@ -771,4 +776,107 @@ export function summarizeState(state: WorkflowState) {
     skips: state.skips,
     waitingQuestion: state.pending === null ? null : state.pending.question,
   };
+}
+
+/** FR-MCP-059: the card's header for each question. */
+const CARD_HEADERS: Readonly<Record<AskedGate | "skip" | "resume" | "end", string>> = {
+  G1: "Spec",
+  G5: "Approve",
+  G6: "Commit",
+  skip: "Skip step",
+  resume: "Continue?",
+  end: "Open change",
+};
+
+/** FR-MCP-059: a question as a card for Claude Code's `AskUserQuestion`. */
+export function questionCard(question: Pick<PendingQuestion, "kind" | "gate">, asked: Question) {
+  const header = CARD_HEADERS[question.kind === "gate" ? (question.gate ?? "G1") : question.kind];
+  return {
+    questions: [
+      {
+        header,
+        question: asked.question,
+        multiSelect: false,
+        options: asked.choices.map(({ label, description }) => ({ label, description })),
+      },
+    ],
+  };
+}
+
+/** What luseen reads from an `AskUserQuestion` result: the picks and notes, by question text. */
+export const cardResultSchema = z.object({
+  answers: z.record(z.string(), z.string()),
+  annotations: z.record(z.string(), z.object({ notes: z.string().optional() })).optional(),
+});
+export type CardResult = z.infer<typeof cardResultSchema>;
+
+/** Typed text in place of an option means "change it", with the text as the notes (FR-MCP-061). */
+const TYPED_ANSWERS: Readonly<Partial<Record<AskedGate, string>>> = { G1: "refine", G5: "request changes" };
+
+/**
+ * FR-MCP-061: records the user's pick on the change's waiting card question, when the card asked exactly that
+ * question and came from a session working on the change. Undefined when there's nothing to record.
+ */
+export function recordCardAnswer(
+  state: WorkflowState,
+  card: { readonly sessionId: string; readonly toolUseId: string; readonly result: CardResult },
+  now: string,
+): WorkflowState | undefined {
+  const pending = state.pending;
+  if (pending === null || pending.isCard !== true || pending.answer !== null) return undefined;
+  if (!state.sessions.some((session) => session.sessionId === card.sessionId)) return undefined;
+  const picked = card.result.answers[pending.question];
+  if (picked === undefined) return undefined;
+  const note = card.result.annotations?.[pending.question]?.notes?.trim();
+  const choice = answerChoices(pending, pending.answers).find((item) => item.label === picked);
+  const typed = pending.kind === "gate" && pending.gate !== null ? TYPED_ANSWERS[pending.gate] : undefined;
+  const answer = choice?.answer ?? (typed !== undefined && pending.answers.includes(typed) ? typed : undefined);
+  if (answer === undefined) return undefined;
+  const notes = choice === undefined ? picked : note === undefined || note === "" ? null : note;
+  return touch(
+    {
+      ...state,
+      pending: { ...pending, answer, notes, cardAnswer: { toolUseId: card.toolUseId, sessionId: card.sessionId } },
+    },
+    now,
+  );
+}
+
+/**
+ * FR-MCP-062: the `AskUserQuestion` result with `toolUseId` in a Claude Code transcript's lines, or undefined when
+ * there's none.
+ */
+export function findCardResult(lines: readonly string[], toolUseId: string): CardResult | undefined {
+  for (const line of lines) {
+    if (!line.includes(toolUseId)) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const parsed = transcriptCardEntrySchema.safeParse(entry);
+    if (!parsed.success) continue;
+    const isThisCard = parsed.data.message.content.some(
+      (part) => part.type === "tool_result" && part.tool_use_id === toolUseId,
+    );
+    if (isThisCard) return parsed.data.toolUseResult;
+  }
+  return undefined;
+}
+
+const transcriptCardEntrySchema = z.object({
+  message: z.object({
+    content: z.array(z.object({ type: z.string(), tool_use_id: z.string().optional() })),
+  }),
+  toolUseResult: cardResultSchema,
+});
+
+/** FR-MCP-062: whether the transcript's card result gave the answer that was recorded. */
+export function isCardAnswerConfirmed(pending: PendingQuestion, result: CardResult | undefined): boolean {
+  if (result === undefined || pending.answer === null) return false;
+  const picked = result.answers[pending.question];
+  if (picked === undefined) return false;
+  const choice = answerChoices(pending, pending.answers).find((item) => item.label === picked);
+  return choice === undefined ? pending.notes === picked : choice.answer === pending.answer;
 }

@@ -6,9 +6,12 @@ import {
   LEGACY_MCP_SERVER_NAME,
   LEGACY_SESSION_LINK_HOOK,
   MCP_SERVER_ENTRY,
+  ASK_USER_QUESTION_TOOL,
   MCP_SERVER_NAME,
+  PREVIOUS_SESSION_LINK_HOOK,
   SESSION_LINK_COMMAND,
   SESSION_LINK_HOOK,
+  WORKFLOW_DENY_RULE,
 } from "./constants/workflow.js";
 
 const SERVERS_KEY = "mcpServers";
@@ -81,28 +84,80 @@ function isSessionLinkEntry(entry: unknown): boolean {
 }
 const HOOK_EVENT = "PostToolUse";
 
-/** FR-MCP-044: adds the session-link hook, keeping every other setting and hook, and leaves a changed one alone. */
+const PERMISSIONS_KEY = "permissions";
+const DENY_KEY = "deny";
+
+/** FR-MCP-063: the settings with luseen's deny rule added, or undefined when their permissions can't be read. */
+function withDenyRule(config: JsonObject): JsonObject | undefined {
+  const permissions = config[PERMISSIONS_KEY] ?? {};
+  if (!isObject(permissions)) return undefined;
+  const deny = permissions[DENY_KEY] ?? [];
+  if (!Array.isArray(deny)) return undefined;
+  const rules: readonly unknown[] = deny;
+  if (rules.includes(WORKFLOW_DENY_RULE)) return config;
+  return { ...config, [PERMISSIONS_KEY]: { ...permissions, [DENY_KEY]: [...rules, WORKFLOW_DENY_RULE] } };
+}
+
+/**
+ * FR-MCP-044, FR-MCP-060, FR-MCP-063: adds the session-link hook and the deny rule, keeping every other setting
+ * and hook. luseen's earlier entry is replaced while unchanged; one changed by hand is left alone.
+ */
 export function mergeClaudeSettings(existing: string | undefined): McpConfigMerge {
   if (existing === undefined || existing.trim() === "")
-    return { status: "installed", content: render({ [HOOKS_KEY]: { [HOOK_EVENT]: [SESSION_LINK_HOOK] } }) };
-  const config = parseConfig(existing);
-  if (config === undefined) return { status: "unreadable" };
-  const hooks = config[HOOKS_KEY] ?? {};
+    return {
+      status: "installed",
+      content: render({
+        [PERMISSIONS_KEY]: { [DENY_KEY]: [WORKFLOW_DENY_RULE] },
+        [HOOKS_KEY]: { [HOOK_EVENT]: [SESSION_LINK_HOOK] },
+      }),
+    };
+  const parsed = parseConfig(existing);
+  if (parsed === undefined) return { status: "unreadable" };
+  const hooks = parsed[HOOKS_KEY] ?? {};
   if (!isObject(hooks)) return { status: "unreadable" };
   const event = hooks[HOOK_EVENT] ?? [];
   // Never replace hooks luseen can't read, so the user's own are kept (FR-MCP-044).
   if (!Array.isArray(event)) return { status: "unreadable" };
   const given: readonly unknown[] = event;
-  // FR-CLI-034: cclinic's hook goes, unless it was changed by hand.
-  const entries = given.filter((entry) => canonical(entry) !== canonical(LEGACY_SESSION_LINK_HOOK));
-  const legacyKept = entries.some((entry) => runsCommand(entry, LEGACY_SESSION_LINK_PATTERN));
-  const own: unknown = entries.find(isSessionLinkEntry);
-  const withEntries = (list: readonly unknown[]) =>
-    render({ ...config, [HOOKS_KEY]: { ...hooks, [HOOK_EVENT]: list } });
-  if (own === undefined)
-    return { status: "updated", content: withEntries([...entries, SESSION_LINK_HOOK]), legacyKept };
-  if (entries.length !== given.length) return { status: "updated", content: withEntries(entries), legacyKept };
-  return { status: canonical(own) === canonical(SESSION_LINK_HOOK) ? "unchanged" : "kept", legacyKept };
+  // FR-CLI-034: cclinic's hook goes, unless it was changed by hand. FR-MCP-060: so does luseen's earlier one.
+  const replaced = [canonical(LEGACY_SESSION_LINK_HOOK), canonical(PREVIOUS_SESSION_LINK_HOOK)];
+  const kept = given.filter((entry) => !replaced.includes(canonical(entry)));
+  const legacyKept = kept.some((entry) => runsCommand(entry, LEGACY_SESSION_LINK_PATTERN));
+  const own: unknown = kept.find(isSessionLinkEntry);
+  const isOwnChanged = own !== undefined && canonical(own) !== canonical(SESSION_LINK_HOOK);
+  // A hook the user changed is theirs to keep, so luseen adds nothing next to it (FR-MCP-044, FR-MCP-063).
+  const config = isOwnChanged ? parsed : withDenyRule(parsed);
+  if (config === undefined) return { status: "unreadable" };
+  const entries = own === undefined ? [...kept, SESSION_LINK_HOOK] : kept;
+  if (canonical(entries) === canonical(given) && config === parsed)
+    return { status: isOwnChanged ? "kept" : "unchanged", legacyKept };
+  return {
+    status: "updated",
+    content: render({ ...config, [HOOKS_KEY]: { ...hooks, [HOOK_EVENT]: entries } }),
+    legacyKept,
+  };
+}
+
+/** FR-MCP-059: whether Claude Code settings hold luseen's hook and it runs on question cards. */
+export function hasCardHook(content: string | undefined): boolean {
+  const config = content === undefined ? undefined : parseConfig(content);
+  const hooks = config?.[HOOKS_KEY];
+  const event = isObject(hooks) ? hooks[HOOK_EVENT] : undefined;
+  if (!Array.isArray(event)) return false;
+  const entries: readonly unknown[] = event;
+  return entries.some((entry) => {
+    const matcher = isObject(entry) ? entry["matcher"] : undefined;
+    return isSessionLinkEntry(entry) && typeof matcher === "string" && matchesTool(matcher, ASK_USER_QUESTION_TOOL);
+  });
+}
+
+/** Claude Code reads a hook's matcher as a regular expression; one that isn't valid matches nothing. */
+function matchesTool(matcher: string, tool: string): boolean {
+  try {
+    return new RegExp(`^(?:${matcher})$`).test(tool);
+  } catch {
+    return false;
+  }
 }
 
 /** Adds luseen's server, keeping every other one, and leaves a luseen entry the user changed alone. */

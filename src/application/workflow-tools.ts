@@ -18,6 +18,8 @@ import {
   describeChange,
   diffRequirements,
   endCommittedChange,
+  isCardAnswerConfirmed,
+  questionCard,
   endForNewChange,
   endQuestion,
   enterStep,
@@ -46,6 +48,7 @@ import {
   type AnswerChoice,
   type Approver,
   type AskedGate,
+  type CardResult,
   type GateFacts,
   type InputSchema,
   type Outcome,
@@ -131,6 +134,10 @@ export interface WorkflowPorts {
   readDocumentAt(commit: string, relativePath: string): Promise<string | null | undefined>;
   /** The project documents' folder, relative to the project, as the user would open it. */
   readonly documentsFolder: string;
+  /** FR-MCP-059: whether questions are asked as Claude Code question cards. */
+  isCardMode(): Promise<boolean>;
+  /** FR-MCP-062: the `AskUserQuestion` result with `toolUseId` in a Claude Code transcript, if any. */
+  readCardResult(transcriptPath: string, toolUseId: string): Promise<CardResult | undefined>;
   now(): string;
 }
 
@@ -138,6 +145,10 @@ type Reply = Awaited<ReturnType<WorkflowTool["run"]>>;
 
 const NO_BRANCH = "no-branch";
 const APPROVE_COMMAND = "luseen approve";
+const CARD_MESSAGE =
+  "Ask the user with AskUserQuestion, passing exactly this card, then call this tool again. Never answer for the user.";
+const CARD_NOT_CONFIRMED =
+  "The card's answer couldn't be confirmed in the Claude Code transcript, so nothing changed. Ask with the card again.";
 const NO_INPUT = advanceInputSchema.pick({});
 
 const WORKFLOW_STATUS_TOOL = "workflow_status";
@@ -221,19 +232,28 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       waiting.kind === question.kind &&
       waiting.gate === question.gate &&
       waiting.step === question.step
-    )
-      return { answer: waiting.answer, notes: waiting.notes };
+    ) {
+      if (waiting.cardAnswer === undefined || waiting.cardAnswer === null)
+        return { answer: waiting.answer, notes: waiting.notes };
+      return confirmCardAnswer(state, waiting, waiting.cardAnswer);
+    }
+    const pending = { ...question, question: asked.question, answers: [...asked.answers], answer: null, notes: null };
+    if (ports.approverMode === "user" && (await ports.isCardMode())) {
+      await ports.states.save(withPending(state, { ...pending, isCard: true }, ports.now()));
+      return {
+        text: JSON.stringify({
+          status: "ask-user",
+          card: questionCard(question, asked),
+          message: CARD_MESSAGE,
+        }),
+        isError: false,
+      };
+    }
     const reply = await ports.askUser({ ...asked, isNotesAsked: asked.answers.some(isNotesAnswer) });
     if (reply.kind === "answered") return { answer: reply.answer, notes: reply.notes };
     if (reply.kind === "declined")
       return refused("The user didn't answer, so nothing changed. Ask again when they're ready.");
-    await ports.states.save(
-      withPending(
-        state,
-        { ...question, question: asked.question, answers: [...asked.answers], answer: null, notes: null },
-        ports.now(),
-      ),
-    );
+    await ports.states.save(withPending(state, pending, ports.now()));
     return {
       text: JSON.stringify({
         status: "waiting-for-approval",
@@ -244,6 +264,23 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       }),
       isError: false,
     };
+  };
+
+  /** FR-MCP-062: a card's answer counts only once its session's transcript shows the same pick. */
+  const confirmCardAnswer = async (
+    state: WorkflowState,
+    waiting: PendingQuestion,
+    card: { readonly toolUseId: string; readonly sessionId: string },
+  ): Promise<{ readonly answer: string; readonly notes: string | null } | Reply> => {
+    const session = state.sessions.find((item) => item.sessionId === card.sessionId);
+    const result =
+      session === undefined ? undefined : await ports.readCardResult(session.transcriptPath, card.toolUseId);
+    if (waiting.answer !== null && isCardAnswerConfirmed(waiting, result))
+      return { answer: waiting.answer, notes: waiting.notes };
+    await ports.states.save(
+      withPending(state, { ...waiting, answer: null, notes: null, cardAnswer: null }, ports.now()),
+    );
+    return refused(CARD_NOT_CONFIRMED);
   };
 
   const isReply = (value: object): value is Reply => "isError" in value;

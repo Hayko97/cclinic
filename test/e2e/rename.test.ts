@@ -84,7 +84,9 @@ describe("the Luseen name", () => {
       mcpServers: Record<string, unknown>;
     };
     expect(mcp.mcpServers).toEqual({ luseen: { command: "npx", args: ["luseen", "mcp"] } });
-    expect(readFileSync(path.join(root, ".claude/settings.json"), "utf8")).toContain('"mcp__luseen__.*"');
+    expect(readFileSync(path.join(root, ".claude/settings.json"), "utf8")).toContain(
+      '"mcp__luseen__.*|AskUserQuestion"',
+    );
   });
 
   it("TC-CLI-065: LUSEEN_MODEL chooses the model", async () => {

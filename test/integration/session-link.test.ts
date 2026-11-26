@@ -13,7 +13,12 @@ import { makeTempFolder, writeProject } from "../support/helpers.js";
 
 /** No process has this ID: process IDs are far smaller on every supported system. */
 const ENDED_PID = 2 ** 30;
-const HOOK = { matcher: "mcp__luseen__.*", hooks: [{ type: "command", command: "npx luseen session-link" }] };
+const HOOK = {
+  matcher: "mcp__luseen__.*|AskUserQuestion",
+  hooks: [{ type: "command", command: "npx luseen session-link" }],
+};
+const PREVIOUS_HOOK = { matcher: "mcp__luseen__.*", hooks: [{ type: "command", command: "npx luseen session-link" }] };
+const DENY = { deny: ["Edit(.luseen/workflow/**)"] };
 const SETTINGS = ".claude/settings.json";
 
 const install = async (root: string) =>
@@ -62,7 +67,7 @@ describe(".claude/settings.json", () => {
   it("TC-MCP-069: adds the hook to a new file, next to other settings and hooks, and leaves a changed luseen hook", async () => {
     const empty = makeTempFolder();
     expect(await install(empty)).toBe("installed");
-    expect(JSON.parse(settings(empty))).toEqual({ hooks: { PostToolUse: [HOOK] } });
+    expect(JSON.parse(settings(empty))).toEqual({ permissions: DENY, hooks: { PostToolUse: [HOOK] } });
     expect(await install(empty)).toBe("unchanged");
 
     const other = makeTempFolder();
@@ -73,12 +78,13 @@ describe(".claude/settings.json", () => {
     expect(await install(other)).toBe("updated");
     expect(JSON.parse(settings(other))).toEqual({
       model: "opus",
+      permissions: DENY,
       hooks: { PostToolUse: [theirs, HOOK], Stop: [theirs] },
     });
 
     const reordered = makeTempFolder();
     const sameHook = { hooks: [{ command: HOOK.hooks[0]?.command, type: "command" }], matcher: HOOK.matcher };
-    writeProject(reordered, { [SETTINGS]: JSON.stringify({ hooks: { PostToolUse: [sameHook] } }) });
+    writeProject(reordered, { [SETTINGS]: JSON.stringify({ hooks: { PostToolUse: [sameHook] }, permissions: DENY }) });
     expect(await install(reordered)).toBe("unchanged");
 
     for (const unreadable of [
@@ -96,13 +102,13 @@ describe(".claude/settings.json", () => {
     const logging = { matcher: HOOK.matcher, hooks: [{ type: "command", command: "log-tool-use" }] };
     writeProject(ownHook, { [SETTINGS]: JSON.stringify({ hooks: { PostToolUse: [logging] } }) });
     expect(await install(ownHook)).toBe("updated");
-    expect(JSON.parse(settings(ownHook))).toEqual({ hooks: { PostToolUse: [logging, HOOK] } });
+    expect(JSON.parse(settings(ownHook))).toEqual({ permissions: DENY, hooks: { PostToolUse: [logging, HOOK] } });
 
     const lookalike = makeTempFolder();
     const linker = { matcher: HOOK.matcher, hooks: [{ type: "command", command: "./scripts/session-linker.sh" }] };
     writeProject(lookalike, { [SETTINGS]: JSON.stringify({ hooks: { PostToolUse: [linker] } }) });
     expect(await install(lookalike)).toBe("updated");
-    expect(JSON.parse(settings(lookalike))).toEqual({ hooks: { PostToolUse: [linker, HOOK] } });
+    expect(JSON.parse(settings(lookalike))).toEqual({ permissions: DENY, hooks: { PostToolUse: [linker, HOOK] } });
 
     const changed = makeTempFolder();
     const changedHook = { ...HOOK, hooks: [{ type: "command", command: "node ./luseen.js session-link" }] };
@@ -110,6 +116,39 @@ describe(".claude/settings.json", () => {
     writeProject(changed, { [SETTINGS]: mine });
     expect(await install(changed)).toBe("skipped: not created by luseen");
     expect(settings(changed)).toBe(mine);
+  });
+
+  it("TC-MCP-103: luseen's earlier hook is replaced while unchanged, and kept when changed by hand", async () => {
+    const earlier = makeTempFolder();
+    writeProject(earlier, {
+      [SETTINGS]: JSON.stringify({ permissions: DENY, hooks: { PostToolUse: [PREVIOUS_HOOK] } }),
+    });
+    expect(await install(earlier)).toBe("updated");
+    expect(JSON.parse(settings(earlier))).toEqual({ permissions: DENY, hooks: { PostToolUse: [HOOK] } });
+    expect(await install(earlier)).toBe("unchanged");
+
+    const changed = makeTempFolder();
+    const changedEarlier = { ...PREVIOUS_HOOK, hooks: [{ type: "command", command: "npx luseen@0.1.4 session-link" }] };
+    const mine = JSON.stringify({ hooks: { PostToolUse: [changedEarlier] } });
+    writeProject(changed, { [SETTINGS]: mine });
+    expect(await install(changed)).toBe("skipped: not created by luseen");
+    expect(settings(changed)).toBe(mine);
+  });
+
+  it("TC-MCP-110: the deny rule is added next to the user's own permission rules", async () => {
+    const root = makeTempFolder();
+    writeProject(root, {
+      [SETTINGS]: JSON.stringify({
+        permissions: { allow: ["Read"], deny: ["Bash(rm *)"] },
+        hooks: { PostToolUse: [HOOK] },
+      }),
+    });
+    expect(await install(root)).toBe("updated");
+    expect(JSON.parse(settings(root))).toEqual({
+      permissions: { allow: ["Read"], deny: ["Bash(rm *)", "Edit(.luseen/workflow/**)"] },
+      hooks: { PostToolUse: [HOOK] },
+    });
+    expect(await install(root)).toBe("unchanged");
   });
 
   it("TC-MCP-070: a settings file with only luseen's hook isn't analysed", async () => {

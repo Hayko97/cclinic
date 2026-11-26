@@ -28,10 +28,21 @@ export const MCP_SERVER_ENTRY = { command: "npx", args: [PRODUCT_NAME, MCP_COMMA
 /** FR-MCP-044: Claude Code's project settings, where the hook that links sessions to changes goes. */
 export const CLAUDE_SETTINGS_FILE = ".claude/settings.json";
 export const SESSION_LINK_COMMAND = "session-link";
+/** Claude Code's question card tool, whose answers the hook records (FR-MCP-059 to FR-MCP-061). */
+export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
+/** FR-MCP-059: the MCP client name Claude Code sends, checked with Claude Code 2.1.332. */
+export const CLAUDE_MCP_CLIENT_NAME = "claude-code";
 export const SESSION_LINK_HOOK = {
+  matcher: `mcp__${MCP_SERVER_NAME}__.*|${ASK_USER_QUESTION_TOOL}`,
+  hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
+} as const;
+/** FR-MCP-060: the entry luseen wrote before card answers, replaced while unchanged. */
+export const PREVIOUS_SESSION_LINK_HOOK = {
   matcher: `mcp__${MCP_SERVER_NAME}__.*`,
   hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
 } as const;
+/** FR-MCP-063: keeps agents' file tools out of the workflow state. */
+export const WORKFLOW_DENY_RULE = `Edit(${WORKFLOW_FOLDER}/**)`;
 /** FR-CLI-034: what cclinic installed, replaced by the entries above when unchanged. */
 export const LEGACY_MCP_SERVER_NAME = LEGACY_NAME;
 export const LEGACY_MCP_SERVER_ENTRY = { command: "npx", args: [LEGACY_NAME, "mcp"] } as const;

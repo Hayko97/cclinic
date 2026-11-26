@@ -190,8 +190,14 @@ function expectServerAndHook(root: string): void {
     mcpServers: { luseen: { command: "npx", args: ["luseen", "mcp"] } },
   });
   expect(readJson(path.join(root, ".claude/settings.json"))).toEqual({
+    permissions: { deny: ["Edit(.luseen/workflow/**)"] },
     hooks: {
-      PostToolUse: [{ matcher: "mcp__luseen__.*", hooks: [{ type: "command", command: "npx luseen session-link" }] }],
+      PostToolUse: [
+        {
+          matcher: "mcp__luseen__.*|AskUserQuestion",
+          hooks: [{ type: "command", command: "npx luseen session-link" }],
+        },
+      ],
     },
   });
 }

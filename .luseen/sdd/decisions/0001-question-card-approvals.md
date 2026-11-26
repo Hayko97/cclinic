@@ -1,6 +1,6 @@
 # 0001: Approvals answered with Claude's question card, checked by a hook
 
-- Status: accepted (task #47, 2026-11-27)
+- Status: accepted (task #47, 2026-11-27); points 2 and 3 simplified in task #48 to reuse luseen's existing hook
 - Spec: [mcp-server](../specs/mcp-server/spec.md), FR-MCP-028, FR-MCP-029, FR-MCP-044, FR-MCP-045, FR-MCP-053 to FR-MCP-058
 - Next: task #48 (gates), task #49 (plugin hook)
 
@@ -25,13 +25,8 @@ Not checked (open questions): the Claude desktop app, claude.ai/code cloud sessi
 ## Decision
 
 1. **The card is the first choice in Claude Code.** At G1, G5 and G6 in manual mode, when the client is Claude Code, `workflow_advance` doesn't ask by elicitation. It returns `ask-user` with the exact card to show: header, the FR-MCP-054 to FR-MCP-056 question text, and the FR-MCP-057 labels and descriptions as options, recommended first. It records the question as waiting, with the time it was asked.
-2. **A luseen hook records each answer.** luseen installs a second `PostToolUse` hook, matcher `AskUserQuestion`, command `npx luseen answer-record`, next to the session-link hook (FR-MCP-044), and in the plugin (task #49). It appends `{ sessionId, toolUseId, question, answer, notes, at }` to `.luseen/workflow/answers/<session-id>.jsonl`. Notes come from `annotations`. It never blocks the session, and it gives up after `SESSION_LINK_TIMEOUT_MS`.
-3. **The gate passes only on a matching record.** The agent calls `workflow_advance` again. The server accepts the answer only when all of these hold:
-   - a record has exactly the waiting question's text;
-   - the record was written after the question was asked;
-   - it comes from a session linked to this change (FR-MCP-045);
-   - its `toolUseId` hasn't been used before.
-   The picked label is turned back into the answer value (FR-MCP-057). Text the user typed instead of an option counts as `refine` at G1 and `request changes` at G5, with the text as notes. At G6 it isn't an answer, so the question is asked again.
+2. **luseen's hook records each answer.** luseen's existing hook (FR-MCP-044) also runs on `AskUserQuestion`: its matcher becomes `mcp__luseen__.*|AskUserQuestion`. One entry and one command (`npx luseen session-link`) in the user's settings, not two. For a card, the command records the user's pick on the change's waiting question, in the same place where an answer from `luseen approve` goes, with the card's `tool_use_id` and the session. Notes come from `annotations`. It never blocks the session, and it gives up after `SESSION_LINK_TIMEOUT_MS`.
+3. **Only a matching answer counts.** The hook records an answer only when the card's question has exactly the waiting question's text, the question was asked by card and has no answer yet, and the session is linked to this change (FR-MCP-045). The picked label is turned back into the answer value (FR-MCP-057). Text the user typed instead of an option counts as `refine` at G1 and `request changes` at G5, with the text as notes. At G6 it isn't an answer, so the question is asked again. A waiting question holds one answer, which is cleared once applied, so no card answer counts twice.
 4. **The transcript is a second check.** The server also requires the record's `toolUseId` to appear in the linked session's transcript as an `AskUserQuestion` result with the same answer. A fake therefore has to change two files, one of them outside the project.
 5. **Agents may not write the answers folder.** The installed `.claude/settings.json` denies `Edit(.luseen/workflow/**)`. The `AGENTS.md` rule that agents never answer for the user stays (FR-INSTR-037).
 6. **Fallbacks stay.** A host without `AskUserQuestion` still gets MCP elicitation (FR-MCP-028), then `luseen approve` (FR-MCP-029). Auto mode is unchanged: the PM agent answers.
@@ -49,5 +44,5 @@ Not checked (open questions): the Claude desktop app, claude.ai/code cloud sessi
 
 - In Claude Code, every approval is a card with a plain label per answer, and the user is asked once.
 - Approvals are as safe as the agent's file permissions. An agent that bypasses the deny rule with the shell, and also changes Claude Code's transcript, could still fake one. That needs deliberate tampering, so the risk is accepted, as it was for the `.env` rules (automated-mode FR-AUTO-017).
-- New: an `answer-record` command, its hook entry and the answers folder (task #48); the plugin hook (task #49).
+- New: the wider hook matcher, the card mode, the transcript check and the deny rule (task #48, FR-MCP-059 to FR-MCP-063); the plugin's hook (task #49).
 - If Claude Code changes the hook's input (`tool_response.answers`), approvals fall back to elicitation, and `luseen doctor` should say why.

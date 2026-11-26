@@ -21,7 +21,16 @@ import { createPlanTools } from "../application/plan-tools.js";
 import { approveProposal, cancelSession, releaseSessionHold } from "../application/planning-session.js";
 import { createNotSetUpTools, createWorkflowTools, type RunSummary } from "../application/workflow-tools.js";
 import { TOOL_FOLDER_NAME } from "../core/constants/paths.js";
-import { MCP_SERVER_NAME, SESSION_LINK_LOCK_WAIT_MS, SESSION_LINK_TIMEOUT_MS } from "../core/constants/workflow.js";
+import {
+  ASK_USER_QUESTION_TOOL,
+  CLAUDE_MCP_CLIENT_NAME,
+  CLAUDE_SETTINGS_FILE,
+  MCP_SERVER_NAME,
+  SESSION_LINK_LOCK_WAIT_MS,
+  SESSION_LINK_TIMEOUT_MS,
+} from "../core/constants/workflow.js";
+import { hasCardHook } from "../core/mcp-config.js";
+import { readTranscriptLines } from "../adapters/transcripts/transcript-reader.js";
 import { ENVIRONMENT_FILE_PATH, ENVIRONMENT_MISSING_FOR_PREVIEW } from "../core/environment.js";
 import { UsageError } from "../core/errors.js";
 import { renderOverview } from "../core/tasks.js";
@@ -31,7 +40,10 @@ import {
   APPROVERS,
   hookInputSchema,
   answerChoices,
+  cardResultSchema,
+  findCardResult,
   isNotesAnswer,
+  recordCardAnswer,
   linkSession,
   type Approver,
   type WorkflowState,
@@ -188,6 +200,15 @@ export async function createProjectServer(options: McpOptions, context: CommandC
     readDocument: (relative) => readFile(path.join(paths.out, relative), "utf8").catch(() => undefined),
     readDocumentAt: (commit, relative) => readFileAtCommit(target, commit, `${documentsFolder}/${relative}`, git),
     documentsFolder,
+    // Settings that can't be read mean no card hook, so the question is asked by elicitation as before.
+    isCardMode: async () =>
+      connection.clientName() === CLAUDE_MCP_CLIENT_NAME &&
+      hasCardHook(await readFile(path.join(target, CLAUDE_SETTINGS_FILE), "utf8").catch(() => undefined)),
+    // A transcript that can't be read confirms nothing, so the answer is refused and asked again (FR-MCP-062).
+    readCardResult: async (transcriptPath, toolUseId) =>
+      readTranscriptLines(transcriptPath)
+        .then(({ lines }) => findCardResult(lines, toolUseId))
+        .catch(() => undefined),
     now: () => new Date().toISOString(),
   });
   for (const tool of [...tools, ...planTools(target, connection, undefined)]) connection.addTool(tool);
@@ -293,6 +314,10 @@ async function linkFromHook(stdin: Readable, environment: NodeJS.ProcessEnv, sig
   if (!input.success) return;
   const project = hookProject(input.data.cwd, environment);
   if (project === undefined) return;
+  if (input.data.tool_name === ASK_USER_QUESTION_TOOL) {
+    await recordFromCard(project, input.data, signal);
+    return;
+  }
   if (isPlanToolCall(input.data.tool_name)) {
     const planId = planIdOfToolCall(input.data.tool_name, input.data.tool_response);
     if (planId === undefined) return;
@@ -306,6 +331,21 @@ async function linkFromHook(stdin: Readable, environment: NodeJS.ProcessEnv, sig
   const store = openWorkflowStore(project);
   const session = { sessionId: input.data.session_id, transcriptPath: input.data.transcript_path };
   await store.updateOpen((open) => linkSession(open, session, new Date().toISOString()), signal);
+}
+
+/** FR-MCP-061: records the user's pick on the open change's waiting card question, if the card asked it. */
+async function recordFromCard(
+  project: string,
+  hook: { readonly session_id: string; readonly tool_use_id?: string | undefined; readonly tool_response?: unknown },
+  signal: AbortSignal,
+): Promise<void> {
+  const result = cardResultSchema.safeParse(hook.tool_response);
+  if (!result.success || hook.tool_use_id === undefined) return;
+  const card = { sessionId: hook.session_id, toolUseId: hook.tool_use_id, result: result.data };
+  await openWorkflowStore(project).updateOpen(
+    (open) => recordCardAnswer(open, card, new Date().toISOString()) ?? open,
+    signal,
+  );
 }
 
 /**

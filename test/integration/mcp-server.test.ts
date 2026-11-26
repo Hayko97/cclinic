@@ -1320,6 +1320,8 @@ describe("an open change and Git", () => {
       readDocument: () => Promise.resolve(undefined),
       readDocumentAt: () => Promise.resolve(undefined),
       documentsFolder: ".luseen/sdd",
+      isCardMode: () => Promise.resolve(false),
+      readCardResult: () => Promise.resolve(undefined),
       now: () => "2026-11-21T09:00:00.000Z",
     });
     const begin = tools.find((tool) => tool.name === "workflow_begin");

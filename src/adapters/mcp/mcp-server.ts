@@ -41,6 +41,8 @@ export type UserReply =
 export interface McpConnection {
   /** FR-MCP-028: asks the user through the host, with the answers as a fixed list. */
   askUser(question: UserQuestion): Promise<UserReply>;
+  /** FR-MCP-059: the name the client gave when it connected, such as `claude-code`. */
+  clientName(): string | undefined;
   addTool(tool: ToolDefinition): void;
   addResource(resource: ResourceDefinition): void;
   /** Connects over stdio, or over the transport given, such as an in-memory one in tests. */
@@ -91,6 +93,7 @@ export function createMcpServer(info: { readonly name: string; readonly version:
       if (result.action !== "accept" || answer === null || !answers.includes(answer)) return { kind: "declined" };
       return { kind: "answered", answer, notes: textOf(result.content?.["notes"]) };
     },
+    clientName: () => server.server.getClientVersion()?.name,
     addTool: (tool) => {
       server.registerTool(
         tool.name,
