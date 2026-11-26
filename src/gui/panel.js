@@ -236,19 +236,25 @@ function waiting(change) {
     state.answering?.key === change.key && state.answering.question === change.pendingQuestion
       ? state.answering
       : undefined;
-  const choose = (value, needsNotes) => {
+  const choose = (value, label, needsNotes) => {
     if (!needsNotes) {
       void sendAnswer(change, value, null);
       return;
     }
-    state.answering = { key: change.key, question: change.pendingQuestion, answer: value, notes: draft?.notes ?? "" };
+    state.answering = {
+      key: change.key,
+      question: change.pendingQuestion,
+      answer: value,
+      label,
+      notes: draft?.notes ?? "",
+    };
     render();
     document.querySelector('#panel-body [data-focus="answer-notes"]')?.focus();
   };
   const answers = element(
     "div",
     { className: "actions" },
-    change.pendingAnswers.map(({ value, needsNotes }) =>
+    change.pendingAnswers.map(({ value, label, needsNotes }) =>
       element(
         "button",
         {
@@ -256,9 +262,9 @@ function waiting(change) {
           className: value === draft?.answer ? "primary" : undefined,
           "data-focus": `answer-${value}`,
           "data-answer": value,
-          onClick: () => choose(value, needsNotes),
+          onClick: () => choose(value, label, needsNotes),
         },
-        value,
+        label,
       ),
     ),
   );
@@ -278,16 +284,12 @@ function waiting(change) {
           void sendAnswer(change, draft.answer, draft.notes);
         },
       },
-      element("label", { for: "answer-notes" }, `Notes for the agent, for ${draft.answer} (optional)`),
+      element("label", { for: "answer-notes" }, `Notes for the agent, for ${draft.label} (optional)`),
       text,
       element(
         "div",
         { className: "actions" },
-        element(
-          "button",
-          { type: "submit", className: "primary", "data-focus": "send-answer" },
-          `Send ${draft.answer}`,
-        ),
+        element("button", { type: "submit", className: "primary", "data-focus": "send-answer" }, `Send ${draft.label}`),
         element(
           "button",
           {

@@ -7,6 +7,8 @@ import {
   checkSkip,
   endStoppedChange,
   enterStep,
+  answerChoices,
+  diffRequirements,
   gateQuestion,
   qaRunsUsed,
   recordPreview,
@@ -18,6 +20,7 @@ import {
   stateKey,
   summarizeState,
   workflowStateSchema,
+  type GateFacts,
   type Outcome,
   type Step,
   type WorkflowState,
@@ -26,6 +29,7 @@ import {
 const NOW = "2026-11-10T09:00:00.000Z";
 const NO_NOTES = { approver: "user", notes: null, now: NOW } as const;
 const FINDINGS = { blocking: 0, shouldFix: 1, nit: 0 };
+const NO_FACTS: GateFacts = { summary: undefined, requirementChanges: [], specPaths: [], changedFiles: [] };
 
 function begin(changeType: "feature" | "bug" | "no-behaviour" = "feature", taskId?: number): WorkflowState {
   return beginChange(
@@ -87,7 +91,7 @@ describe("workflow", () => {
     expect(stateOf(refined).step).toBe("spec");
     expect("message" in refined && refined.message).toMatch(/add an error case/);
     const reviewDoc = stateOf(applyAnswer(begin(), "G1", "review-doc", NO_NOTES));
-    expect(gateQuestion(reviewDoc, "G1").answers).toEqual(["approve", "refine"]);
+    expect(gateQuestion(reviewDoc, "G1", NO_FACTS).answers).toEqual(["approve", "refine"]);
     expect(refusalOf(applyAnswer(reviewDoc, "G1", "review-doc", NO_NOTES))).toMatch(/isn't an answer/);
     expect(stateOf(applyAnswer(reviewDoc, "G1", "approve", NO_NOTES)).step).toBe("implement");
   });
@@ -309,8 +313,8 @@ describe("workflow edge cases", () => {
   it("TC-MCP-012: names the task in its questions and shows a waiting question in the status", () => {
     const withTask = begin("bug", 4);
     expect(withTask.taskId).toBe(4);
-    expect(gateQuestion(withTask, "G5").question).toContain("task #4");
-    expect(gateQuestion(withTask, "G6").answers).toEqual(["yes", "no"]);
+    expect(gateQuestion(withTask, "G5", NO_FACTS).question).toContain("task #4");
+    expect(gateQuestion(withTask, "G6", NO_FACTS).answers).toEqual(["yes", "no"]);
     const waiting = {
       ...withTask,
       pending: {
@@ -338,5 +342,115 @@ describe("ending a stopped change", () => {
       reason: "The user chose not to continue.",
     });
     expect(refusalOf(endStoppedChange(atQa(), NOW))).toMatch(/Only a stopped change/);
+  });
+});
+
+describe("approval questions (FR-MCP-054 to FR-MCP-058)", () => {
+  const added = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ kind: "added" as const, id: `FR-X-${100 + index}`, text: "r" }));
+
+  it("TC-MCP-089: at most 10 requirement lines, none changed, and an unknown start", () => {
+    const many = gateQuestion(begin(), "G1", { ...NO_FACTS, requirementChanges: added(14) }).question;
+    expect(many).toContain("+ FR-X-109 r\n… and 4 more");
+    expect(many).not.toContain("FR-X-110");
+    expect(gateQuestion(begin(), "G1", NO_FACTS).question).toContain("No requirement changed in spec.md");
+    expect(gateQuestion(begin(), "G1", { ...NO_FACTS, requirementChanges: null }).question).toContain(
+      "Requirement changes: unknown (no starting commit)",
+    );
+  });
+
+  it("TC-MCP-089: a requirement longer than 80 characters is cut", () => {
+    const long = [{ kind: "changed" as const, id: "FR-X-001", text: "a".repeat(100) }];
+    const question = gateQuestion(begin(), "G1", { ...NO_FACTS, requirementChanges: long }).question;
+    expect(question).toContain(`~ FR-X-001 ${"a".repeat(79)}…\n`);
+  });
+
+  it("TC-MCP-089: diffs a spec's requirement rows, and a new spec's are all added", () => {
+    const before = "| ID | Requirement |\n|---|---|\n| FR-X-001 | lock |\n| FR-X-002 | unlock |\n";
+    const after = "| FR-X-001 | lock after 5 |\n| FR-X-003 | timer |\n";
+    expect(diffRequirements(before, after)).toEqual([
+      { kind: "added", id: "FR-X-003", text: "timer" },
+      { kind: "changed", id: "FR-X-001", text: "lock after 5" },
+      { kind: "removed", id: "FR-X-002", text: "unlock" },
+    ]);
+    expect(diffRequirements(undefined, after).map((change) => change.kind)).toEqual(["added", "added"]);
+  });
+
+  it("TC-MCP-089: a requirement with an escaped pipe is read whole, and a change after the pipe is seen", () => {
+    const before = "| FR-X-001 | Accept `<user\\|pm-agent>` (default `user`). | confirmed |\n";
+    const after = "| FR-X-001 | Accept `<user\\|pm-agent>` (default `pm-agent`). | confirmed |\n";
+    expect(diffRequirements(before, after)).toEqual([
+      { kind: "changed", id: "FR-X-001", text: "Accept `<user|pm-agent>` (default `pm-agent`)." },
+    ]);
+  });
+
+  it("TC-MCP-089: several escaped pipes, a backslash before another character, and an escaped pipe ending the cell", () => {
+    const before =
+      "| FR-X-001 | a \\| b \\| c | Must |\n| FR-X-002 | C:\\dir\\x | Must |\n| FR-X-003 | ends \\| | Must |\n";
+    const after =
+      "| FR-X-001 | a \\| b \\| d | Must |\n| FR-X-002 | C:\\dir\\y | Must |\n| FR-X-003 | ends \\|| Must |\n";
+    expect(diffRequirements(before, after)).toEqual([
+      { kind: "changed", id: "FR-X-001", text: "a | b | d" },
+      { kind: "changed", id: "FR-X-002", text: "C:\\dir\\y" },
+    ]);
+    expect(diffRequirements(undefined, "| FR-X-004 | no closing pipe \\| here\n")).toEqual([]);
+  });
+
+  it("TC-MCP-091: the implementation question shows QA, review, preview and skips", () => {
+    const state: WorkflowState = {
+      ...begin("feature", 4),
+      step: "approval",
+      qaRuns: [
+        { passed: false, failures: [], at: NOW },
+        { passed: true, failures: [], at: NOW },
+      ],
+      reviews: [{ verdict: "approve", findings: { blocking: 0, shouldFix: 0, nit: 1 }, at: NOW }],
+      preview: { isRunning: true, detail: "http://localhost:3000\nmore output", at: NOW },
+      skips: [{ step: "spec", reason: "r", at: NOW }],
+    };
+    expect(gateQuestion(state, "G5", { ...NO_FACTS, summary: "Built X." }).question).toBe(
+      [
+        'Approve the implementation of task #4 (spec "user-login")?',
+        "Built X.",
+        [
+          "QA: 2 runs, the last one passed",
+          "Code review: approve, open findings: 0 blocking, 0 should-fix, 1 nit",
+          "Preview: http://localhost:3000",
+          "Skipped: spec",
+        ].join("\n"),
+      ].join("\n\n"),
+    );
+    const bare = gateQuestion(begin(), "G5", NO_FACTS).question;
+    expect(bare).toContain("The agent gave no summary.\n\nQA: none\nCode review: none\nPreview: none");
+  });
+
+  it("TC-MCP-095: skip, resume and end answers have their labels", () => {
+    expect(answerChoices({ kind: "skip", gate: null }, ["yes", "no"]).map((choice) => choice.label)).toEqual([
+      "Skip it",
+      "Don't skip",
+    ]);
+    expect(answerChoices({ kind: "resume", gate: null }, ["yes", "no"])).toEqual([
+      { answer: "yes", label: "Continue", description: "Try again, with the QA and review counts started again." },
+      { answer: "no", label: "End the change", description: "Nothing is committed, and the task stays as it is." },
+    ]);
+    expect(answerChoices({ kind: "end", gate: null }, ["yes", "no"]).map((choice) => choice.label)).toEqual([
+      "End it and start the new one",
+      "Keep it",
+    ]);
+    expect(gateQuestion(begin(), "G6", NO_FACTS).choices.map((choice) => choice.label)).toEqual([
+      "Commit",
+      "Don't commit",
+    ]);
+  });
+
+  it("TC-MCP-096: a long summary is cut first, so the question stays within 4,000 characters", () => {
+    const facts = {
+      ...NO_FACTS,
+      summary: "s".repeat(1_500),
+      changedFiles: Array.from({ length: 15 }, () => "f".repeat(180)),
+    };
+    const question = gateQuestion(begin(), "G6", facts).question;
+    expect(question.length).toBeLessThanOrEqual(4_000);
+    expect(question).toContain("s…\n\n15 files:");
   });
 });

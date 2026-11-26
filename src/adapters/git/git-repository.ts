@@ -205,6 +205,22 @@ export async function readHeadCommit(target: string, options: GitOptions): Promi
   return outcome.isOk ? outcome.stdout.trim() : null;
 }
 
+/**
+ * A file as it was at `commit` (mcp-server FR-MCP-054), its path relative to `target`. Null when the file didn't
+ * exist at that commit, undefined when Git fails or the commit is unknown.
+ */
+export async function readFileAtCommit(
+  target: string,
+  commit: string,
+  relativePath: string,
+  options: GitOptions,
+): Promise<string | null | undefined> {
+  const shown = await runGit(["show", `${commit}:./${relativePath}`], target, options);
+  if (shown.isOk) return shown.stdout;
+  const known = await runGit(["cat-file", "-e", `${commit}^{commit}`], target, options);
+  return known.isOk ? null : undefined;
+}
+
 /** How `git status --porcelain` starts an untracked file's entry. */
 const UNTRACKED_STATUS = "?? ";
 

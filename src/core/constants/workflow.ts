@@ -57,3 +57,12 @@ export const RESOURCE_URIS = {
   spec: "luseen://specs/{name}",
   roadmap: "luseen://roadmap",
 } as const;
+
+/** FR-MCP-053, FR-MCP-054, FR-MCP-056, FR-MCP-058: how much an approval question shows. */
+export const APPROVAL_QUESTION_LIMITS = {
+  summaryChars: 1_500,
+  requirementLines: 10,
+  requirementChars: 80,
+  fileLines: 15,
+  questionChars: 4_000,
+} as const;

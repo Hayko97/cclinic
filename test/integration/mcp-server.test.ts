@@ -73,14 +73,16 @@ async function connect(root: string, answers?: Answer[]) {
     { name: "test", version: "1.0.0" },
     { capabilities: answers === undefined ? {} : { elicitation: {} } },
   );
-  const asked: { message: string; answers: unknown }[] = [];
+  const asked: { message: string; answers: unknown; titles: unknown }[] = [];
   if (answers !== undefined) {
     client.setRequestHandler(ElicitRequestSchema, (request) => {
       if (!("requestedSchema" in request.params)) throw new Error("Expected a form question");
       const answerField = request.params.requestedSchema.properties["answer"];
+      const options = answerField && "oneOf" in answerField ? answerField.oneOf : undefined;
       asked.push({
         message: request.params.message,
-        answers: answerField && "enum" in answerField ? answerField.enum : undefined,
+        answers: answerField && "enum" in answerField ? answerField.enum : options?.map((option) => option.const),
+        titles: options?.map((option) => option.title),
       });
       const next = answers.shift() ?? "cancel";
       if (next === "decline" || next === "cancel") return { action: next };
@@ -529,6 +531,154 @@ describe("approvals", () => {
     const reply = await call("workflow_advance", { to: "implement" });
     expect(reply).toMatchObject({ status: "waiting-for-approval", answers: ["approve", "refine", "review-doc"] });
     expect(reply["message"]).toContain("luseen approve");
+  });
+});
+
+/** Commits everything in the project, so the change that starts next has a `baseCommit`. */
+function commitAll(root: string): void {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+  };
+  execFileSync("git", ["add", "-A"], { cwd: root });
+  execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "start"], { cwd: root, env });
+}
+
+const SPEC_PATH = `.luseen/sdd/specs/${SPEC}/spec.md`;
+
+describe("approval questions explain what's approved", () => {
+  it("TC-MCP-088: the spec question lists the summary, the requirement changes and where to read it", async () => {
+    const root = makeProject();
+    writeFileSync(
+      path.join(root, SPEC_PATH),
+      "# user-login\n\n| FR-AUTH-001 | lock |\n| FR-AUTH-002 | unlock by email |\n",
+    );
+    commitAll(root);
+    const { call, asked } = await connect(root, ["approve"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    writeFileSync(
+      path.join(root, SPEC_PATH),
+      "# user-login\n\n| FR-AUTH-001 | lock after 5 tries |\n| FR-AUTH-003 | show a timer |\n",
+    );
+    await call("workflow_advance", { to: "implement", summary: "Adds X." });
+    expect(asked[0]?.message).toBe(
+      [
+        `Approve the spec change for spec "${SPEC}"?`,
+        "Adds X.",
+        "+ FR-AUTH-003 show a timer\n~ FR-AUTH-001 lock after 5 tries\n- FR-AUTH-002 unlock by email",
+        `Read it: .luseen/sdd/specs/${SPEC}/spec.md, .luseen/sdd/specs/${SPEC}/validation.md, .luseen/sdd/specs/${SPEC}/verification.md`,
+      ].join("\n\n"),
+    );
+  });
+
+  it("TC-MCP-090: after a review doc, the spec question also points to it", async () => {
+    const { call, asked } = await connect(makeProject(), ["review-doc", "approve"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    await call("workflow_advance", { to: "implement" });
+    await call("workflow_advance", { to: "implement" });
+    expect(asked[1]?.message).toContain(`, .luseen/reviews/${SPEC}/review.md`);
+    expect(asked[1]?.answers).toEqual(["approve", "refine"]);
+    expect(asked[0]?.message).not.toContain(".luseen/reviews/");
+  });
+
+  it("TC-MCP-092: the commit question shows the commit message and the changed files", async () => {
+    const root = makeProject();
+    commitAll(root);
+    const { call, asked } = await connect(root, ["approve", "approve", "yes"]);
+    await driveTo(call, "approval");
+    await call("workflow_advance", { to: "commit" });
+    expect(asked[1]?.message).toContain("Approve the implementation of");
+    for (let index = 1; index <= 17; index += 1)
+      writeFileSync(path.join(root, `f${String(index).padStart(2, "0")}.txt`), "x");
+    await call("workflow_advance", { to: "done", summary: "feat: X (FR-X-003)" });
+    const question = String(asked[2]?.message);
+    expect(question).toContain("Commit message:\nfeat: X (FR-X-003)\n\n17 files:\nf01.txt\n");
+    expect(question).toContain("\nf15.txt\n… and 2 more");
+    expect(question).not.toContain("f16.txt");
+  });
+
+  it("TC-MCP-092: with no changed files, the commit question says so", async () => {
+    const root = makeProject();
+    commitAll(root);
+    const { call, asked } = await connect(root, ["approve", "approve", "yes"]);
+    await driveTo(call, "approval");
+    await call("workflow_advance", { to: "commit" });
+    await call("workflow_advance", { to: "done" });
+    expect(asked[2]?.message).toContain("Git shows no changed files");
+  });
+
+  it("TC-MCP-093: the answers have labels, and picking one records the same answer", async () => {
+    const { call, asked } = await connect(makeProject(), ["approve"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    await call("workflow_advance", { to: "implement" });
+    expect(asked[0]?.answers).toEqual(["approve", "refine", "review-doc"]);
+    expect(asked[0]?.titles).toEqual(["Approve", "Ask for changes", "See a visual review first"]);
+    expect(await call("workflow_status")).toMatchObject({
+      change: { step: "implement", decisions: [{ gate: "G1", answer: "approve" }] },
+    });
+  });
+
+  it("TC-MCP-093: without elicitation, the waiting reply lists the choices with their labels", async () => {
+    const { call } = await connect(makeProject());
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    const reply = await call("workflow_advance", { to: "implement" });
+    expect(reply["choices"]).toEqual([
+      { answer: "approve", label: "Approve", description: "Start building it." },
+      { answer: "refine", label: "Ask for changes", description: "Tell the agent what to change in the spec." },
+      {
+        answer: "review-doc",
+        label: "See a visual review first",
+        description: "The agent writes a review doc with diagrams and mockups, then asks again.",
+      },
+    ]);
+  });
+
+  it("TC-MCP-096: no summary, a long one, and one at a step that asks nothing", async () => {
+    const root = makeProject();
+    const rows = Array.from({ length: 40 }, (_, index) => `| FR-AUTH-${String(index + 100)} | requirement ${index} |`);
+    commitAll(root);
+    const { call, asked } = await connect(root, ["refine", "approve"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    await call("workflow_advance", { to: "implement" });
+    expect(asked[0]?.message).toContain("The agent gave no summary.");
+    writeFileSync(path.join(root, SPEC_PATH), `# user-login\n\n| FR-AUTH-001 | lock |\n${rows.join("\n")}\n`);
+    await call("workflow_advance", { to: "implement", summary: "s".repeat(1_500) });
+    const question = String(asked[1]?.message);
+    expect(question.length).toBeLessThanOrEqual(4_000);
+    expect(question).toContain("… and 30 more");
+    expect(question).toContain("Read it:");
+    await call("workflow_advance", { to: "qa" });
+    expect(await call("qa_report", { passed: true })).toMatchObject({ isError: false });
+    expect(await call("workflow_advance", { to: "review", summary: "ignored" })).toMatchObject({ isError: false });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("TC-MCP-096: a summary of only spaces, or over 1,500 characters, is refused at every step", async () => {
+    const { call, asked } = await connect(makeProject(), ["approve"]);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    for (const summary of ["   ", "s".repeat(1_501)])
+      expect(await call("workflow_advance", { to: "implement", summary })).toMatchObject({ isError: true });
+    expect(asked).toHaveLength(0);
+    await call("workflow_advance", { to: "implement" });
+    await call("workflow_advance", { to: "qa" });
+    await call("qa_report", { passed: true });
+    for (const summary of ["   ", "s".repeat(1_501)])
+      expect(await call("workflow_advance", { to: "review", summary })).toMatchObject({ isError: true });
+    expect(await call("workflow_status")).toMatchObject({ change: { step: "qa" } });
+  });
+
+  it("TC-MCP-097: a secret in the summary is redacted in the question and the saved state", async () => {
+    const root = makeProject();
+    const { call, asked } = await connect(root);
+    const secret = "sk-ant-api03-" + "a".repeat(40);
+    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    const reply = await call("workflow_advance", { to: "implement", summary: `Uses key ${secret}` });
+    expect(String(reply["question"])).not.toContain(secret);
+    expect(readFileSync(path.join(root, ".luseen/workflow/branch-main.json"), "utf8")).not.toContain(secret);
+    expect(asked).toHaveLength(0);
   });
 });
 
@@ -1168,6 +1318,8 @@ describe("an open change and Git", () => {
       readRun: () => Promise.resolve(undefined),
       startPreview: () => Promise.resolve({ isRunning: false, detail: "" }),
       readDocument: () => Promise.resolve(undefined),
+      readDocumentAt: () => Promise.resolve(undefined),
+      documentsFolder: ".luseen/sdd",
       now: () => "2026-11-21T09:00:00.000Z",
     });
     const begin = tools.find((tool) => tool.name === "workflow_begin");

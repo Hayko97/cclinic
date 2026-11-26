@@ -3,7 +3,13 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { listChangedFiles, readCurrentBranch, readHeadCommit, readWorkSince } from "../adapters/git/git-repository.js";
+import {
+  listChangedFiles,
+  readCurrentBranch,
+  readFileAtCommit,
+  readHeadCommit,
+  readWorkSince,
+} from "../adapters/git/git-repository.js";
 import { createMcpServer, type McpConnection } from "../adapters/mcp/mcp-server.js";
 import { startPreview } from "../adapters/preview/preview-runner.js";
 import { projectPaths } from "../adapters/storage/document-store.js";
@@ -24,6 +30,7 @@ import {
   isStillWaiting,
   APPROVERS,
   hookInputSchema,
+  answerChoices,
   isNotesAnswer,
   linkSession,
   type Approver,
@@ -153,6 +160,7 @@ export async function createProjectServer(options: McpOptions, context: CommandC
     return connection;
   }
   const git = { environment: context.environment };
+  const documentsFolder = path.relative(target, paths.out).split(path.sep).join(path.posix.sep);
   const useTasks = useTasksIn(paths.tool);
   const { tools, resources } = createWorkflowTools({
     approverMode,
@@ -178,6 +186,8 @@ export async function createProjectServer(options: McpOptions, context: CommandC
       };
     },
     readDocument: (relative) => readFile(path.join(paths.out, relative), "utf8").catch(() => undefined),
+    readDocumentAt: (commit, relative) => readFileAtCommit(target, commit, `${documentsFolder}/${relative}`, git),
+    documentsFolder,
     now: () => new Date().toISOString(),
   });
   for (const tool of [...tools, ...planTools(target, connection, undefined)]) connection.addTool(tool);
@@ -228,7 +238,7 @@ export async function runApproveCommand(given: string | undefined, context: Comm
     return;
   }
   const choices: { value: WorkflowState | PlanSession; name: string }[] = [
-    ...waiting.map((item) => ({ value: item, name: item.pending?.question ?? item.key })),
+    ...waiting.map((item) => ({ value: item, name: item.pending?.question.split("\n")[0] ?? item.key })),
     ...proposals.map((session) => ({
       value: session,
       name: `Approve the proposal of planning session ${session.id}?`,
@@ -247,7 +257,10 @@ export async function runApproveCommand(given: string | undefined, context: Comm
   if (pending === null) return;
   const answer = await chooseFrom(
     pending.question,
-    pending.answers.map((value) => ({ value, name: value })),
+    answerChoices(pending, pending.answers).map((choice) => ({
+      value: choice.answer,
+      name: `${choice.label} — ${choice.description}`,
+    })),
   );
   const notes = isNotesAnswer(answer) ? (await askText("Notes for the agent")).trim() : "";
   // The server may have saved this change while the user was choosing, so the answer goes on its latest state.

@@ -28,6 +28,8 @@ export interface ResourceDefinition {
 export interface UserQuestion {
   readonly question: string;
   readonly answers: readonly string[];
+  /** FR-MCP-057: each answer's label and what happens next. Without them, the answers are shown as they are. */
+  readonly choices?: readonly { readonly answer: string; readonly label: string; readonly description: string }[];
   readonly isNotesAsked: boolean;
 }
 
@@ -60,7 +62,7 @@ export function createMcpServer(info: { readonly name: string; readonly version:
     server.server.onclose = resolve;
   });
   return {
-    askUser: async ({ question, answers, isNotesAsked }) => {
+    askUser: async ({ question, answers, choices, isNotesAsked }) => {
       if (server.server.getClientCapabilities()?.elicitation === undefined) return { kind: "unsupported" };
       const result = await server.server.elicitInput(
         {
@@ -68,7 +70,15 @@ export function createMcpServer(info: { readonly name: string; readonly version:
           requestedSchema: {
             type: "object",
             properties: {
-              answer: { type: "string", title: "Answer", enum: [...answers] },
+              answer:
+                choices === undefined
+                  ? { type: "string", title: "Answer", enum: [...answers] }
+                  : {
+                      type: "string",
+                      title: "Answer",
+                      description: choices.map((choice) => `${choice.label}: ${choice.description}`).join("\n"),
+                      oneOf: choices.map((choice) => ({ const: choice.answer, title: choice.label })),
+                    },
               ...(isNotesAsked ? { notes: { type: "string", title: "Notes for the agent" } } : {}),
             },
             required: ["answer"],

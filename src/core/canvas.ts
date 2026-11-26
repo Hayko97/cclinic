@@ -18,7 +18,7 @@ import { MS_PER_MINUTE } from "./constants/limits.js";
 import { redact } from "./redaction.js";
 import { runSteps, workflowSteps, type StepsView } from "./task-steps.js";
 import type { RoadmapOverview, Task, TaskRole, TaskStatus } from "./tasks.js";
-import { isNotesAnswer, isOpenChange, type WorkflowState } from "./workflow.js";
+import { answerChoices, isNotesAnswer, isOpenChange, type WorkflowState } from "./workflow.js";
 
 export interface RunSource {
   readonly state: RunState;
@@ -86,7 +86,8 @@ export interface ChangeView {
   readonly skips: number;
   readonly pendingQuestion: string | null;
   /** FR-GUI-038: the answers the waiting question allows, and which of them carry notes for the agent. */
-  readonly pendingAnswers: readonly { readonly value: string; readonly needsNotes: boolean }[] | null;
+  readonly pendingAnswers:
+    readonly { readonly value: string; readonly label: string; readonly needsNotes: boolean }[] | null;
   readonly sessions: number;
   readonly startedAt: string;
   readonly updatedAt: string;
@@ -277,7 +278,11 @@ function changeView(state: WorkflowState): ChangeView {
     pendingAnswers:
       question === null || state.pending === null
         ? null
-        : state.pending.answers.map((value) => ({ value, needsNotes: isNotesAnswer(value) })),
+        : answerChoices(state.pending, state.pending.answers).map(({ answer, label }) => ({
+            value: answer,
+            label,
+            needsNotes: isNotesAnswer(answer),
+          })),
     sessions: state.sessions.length,
     startedAt: state.startedAt,
     updatedAt: state.updatedAt,

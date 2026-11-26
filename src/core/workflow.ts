@@ -1,7 +1,8 @@
 /** The steps and gates of one change, as the MCP server runs them (spec: mcp-server). Pure: no I/O. */
 import { z } from "zod";
 import { REVIEWS_FOLDER } from "./constants/paths.js";
-import { WORKFLOW_LIMITS, WORKFLOW_STATE_VERSION } from "./constants/workflow.js";
+import { APPROVAL_QUESTION_LIMITS, WORKFLOW_LIMITS, WORKFLOW_STATE_VERSION } from "./constants/workflow.js";
+import { redact } from "./redaction.js";
 import { specNameSchema, TASK_LIMITS, textSchema } from "./tasks.js";
 
 export const STEPS = ["spec", "implement", "qa", "review", "preview", "approval", "commit", "done"] as const;
@@ -66,7 +67,10 @@ export const beginInputSchema = z.strictObject({
   spec: specNameSchema,
   taskId: taskIdSchema.optional(),
 });
-export const advanceInputSchema = z.strictObject({ to: z.enum(STEPS.slice(1) as [Step, ...Step[]]) });
+export const advanceInputSchema = z.strictObject({
+  to: z.enum(STEPS.slice(1) as [Step, ...Step[]]),
+  summary: z.string().trim().min(1).max(APPROVAL_QUESTION_LIMITS.summaryChars).optional(),
+});
 export const skipInputSchema = z.strictObject({ step: z.enum(SKIPPABLE_STEPS), reason: reasonSchema });
 export const resetInputSchema = z.strictObject({ reason: reasonSchema });
 export const qaReportInputSchema = z.strictObject({
@@ -161,6 +165,7 @@ export type Outcome = { readonly state: WorkflowState; readonly message: string 
 export interface Question {
   readonly question: string;
   readonly answers: readonly string[];
+  readonly choices: readonly AnswerChoice[];
 }
 
 /** FR-MCP-038: by task, or by branch when there's no task. Safe as a file name. */
@@ -322,16 +327,187 @@ export function enterStep(state: WorkflowState, to: Step, now: string): Outcome 
   return { state: entered, message: `The change is now at "${to}".` };
 }
 
-export function gateQuestion(state: WorkflowState, gate: AskedGate): Question {
-  const answers: readonly string[] =
-    gate === "G1" && state.isReviewDocWritten ? ["approve", "refine"] : GATE_ANSWERS[gate];
+/** FR-MCP-018: after a review doc, the spec is only approved or refined. */
+function gateAnswers(state: WorkflowState, gate: AskedGate): readonly string[] {
+  return gate === "G1" && state.isReviewDocWritten ? ["approve", "refine"] : GATE_ANSWERS[gate];
+}
+
+/** What luseen read for a gate question, besides the state (FR-MCP-054 to FR-MCP-056). */
+export interface GateFacts {
+  readonly summary: string | undefined;
+  /** G1: the requirement changes since `baseCommit`, or null when they can't be worked out. */
+  readonly requirementChanges: readonly RequirementChange[] | null;
+  /** G1: the spec's files, and the review doc once written, as the user would open them. */
+  readonly specPaths: readonly string[];
+  /** G6: the files Git shows as changed. */
+  readonly changedFiles: readonly string[];
+}
+
+export interface RequirementChange {
+  readonly kind: "added" | "changed" | "removed";
+  readonly id: string;
+  readonly text: string;
+}
+
+const CHANGE_MARKS: Readonly<Record<RequirementChange["kind"], string>> = { added: "+", changed: "~", removed: "-" };
+/** A requirement row's ID and text. The text may hold escaped pipes, such as `<user\|pm-agent>`. */
+const REQUIREMENT_ROW = /^\|\s*(FR-[A-Z]+-\d+)\s*\|\s*((?:\\.|[^|\\])*?)\s*\|/;
+const ESCAPED_PIPE = /\\\|/g;
+const ELLIPSIS = "…";
+
+function readRequirements(specText: string): ReadonlyMap<string, string> {
+  const rows = specText.split("\n").map((line) => REQUIREMENT_ROW.exec(line));
+  return new Map(
+    rows.flatMap((row) => (row === null ? [] : [[row[1] ?? "", (row[2] ?? "").replace(ESCAPED_PIPE, "|")] as const])),
+  );
+}
+
+/** FR-MCP-054: the requirements added, changed and removed between two versions of a `spec.md`. */
+export function diffRequirements(before: string | undefined, after: string | undefined): RequirementChange[] {
+  const old = readRequirements(before ?? "");
+  const current = readRequirements(after ?? "");
+  const added = [...current].filter(([id]) => !old.has(id));
+  const changed = [...current].filter(([id, text]) => old.has(id) && old.get(id) !== text);
+  const removed = [...old].filter(([id]) => !current.has(id));
+  return [
+    ...added.map(([id, text]) => ({ kind: "added" as const, id, text })),
+    ...changed.map(([id, text]) => ({ kind: "changed" as const, id, text })),
+    ...removed.map(([id, text]) => ({ kind: "removed" as const, id, text })),
+  ];
+}
+
+function cut(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - ELLIPSIS.length))}${ELLIPSIS}`;
+}
+
+function capped(lines: readonly string[], maxLines: number): string[] {
+  if (lines.length <= maxLines) return [...lines];
+  return [...lines.slice(0, maxLines), `${ELLIPSIS} and ${lines.length - maxLines} more`];
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function requirementLines(changes: GateFacts["requirementChanges"]): string[] {
+  if (changes === null) return ["Requirement changes: unknown (no starting commit)"];
+  if (changes.length === 0) return ["No requirement changed in spec.md"];
+  const lines = changes.map(
+    (change) =>
+      `${CHANGE_MARKS[change.kind]} ${change.id} ${cut(change.text, APPROVAL_QUESTION_LIMITS.requirementChars)}`,
+  );
+  return capped(lines, APPROVAL_QUESTION_LIMITS.requirementLines);
+}
+
+function resultLines(state: WorkflowState): string[] {
+  const lastRun = state.qaRuns.at(-1);
+  const review = state.reviews.at(-1);
+  const preview = state.preview?.detail.split("\n")[0]?.trim();
+  return [
+    lastRun === undefined
+      ? "QA: none"
+      : `QA: ${plural(state.qaRuns.length, "run")}, the last one ${lastRun.passed ? "passed" : "failed"}`,
+    review === undefined
+      ? "Code review: none"
+      : `Code review: ${review.verdict}, open findings: ${review.findings.blocking} blocking, ${review.findings.shouldFix} should-fix, ${review.findings.nit} nit`,
+    preview === undefined || preview === "" ? "Preview: none" : `Preview: ${preview}`,
+    ...(state.skips.length === 0 ? [] : [`Skipped: ${state.skips.map((skip) => skip.step).join(", ")}`]),
+  ];
+}
+
+function fileLines(files: readonly string[]): string[] {
+  if (files.length === 0) return ["Git shows no changed files"];
+  return [`${plural(files.length, "file")}:`, ...capped(files, APPROVAL_QUESTION_LIMITS.fileLines)];
+}
+
+/**
+ * FR-MCP-054 to FR-MCP-058: the question for a gate the user answers, with what they're approving. The agent's
+ * summary is cut first when the question would be too long.
+ */
+export function gateQuestion(state: WorkflowState, gate: AskedGate, facts: GateFacts): Question {
+  const answers = gateAnswers(state, gate);
   const subject = state.taskId === null ? `spec "${state.spec}"` : `task #${state.taskId} (spec "${state.spec}")`;
-  const question = {
+  const title = {
     G1: `Approve the spec change for ${subject}?`,
     G5: `Approve the implementation of ${subject}?`,
     G6: `Commit this change to ${subject}?`,
   }[gate];
-  return { question, answers };
+  const details = {
+    G1: [requirementLines(facts.requirementChanges).join("\n"), `Read it: ${facts.specPaths.join(", ")}`],
+    G5: [resultLines(state).join("\n")],
+    G6: [fileLines(facts.changedFiles).join("\n")],
+  }[gate];
+  const summary = facts.summary === undefined ? "The agent gave no summary." : redact(facts.summary).text;
+  const fixedChars = [title, ...details].join(QUESTION_PART_SEPARATOR).length + QUESTION_PART_SEPARATOR.length;
+  const summaryRoom = APPROVAL_QUESTION_LIMITS.questionChars - fixedChars - (gate === "G6" ? COMMIT_MESSAGE.length : 0);
+  const shownSummary = cut(summary, Math.max(ELLIPSIS.length, summaryRoom));
+  const parts = [title, gate === "G6" ? `${COMMIT_MESSAGE}${shownSummary}` : shownSummary, ...details];
+  const question = cut(parts.join(QUESTION_PART_SEPARATOR), APPROVAL_QUESTION_LIMITS.questionChars);
+  return { question, answers, choices: answerChoices({ kind: "gate", gate }, answers) };
+}
+
+const QUESTION_PART_SEPARATOR = "\n\n";
+const COMMIT_MESSAGE = "Commit message:\n";
+
+/** FR-MCP-057: what each answer is called, and what happens next, by question. The answer recorded is the key. */
+const ANSWER_LABELS: Readonly<
+  Record<AskedGate | "skip" | "resume" | "end", Readonly<Record<string, { label: string; description: string }>>>
+> = {
+  G1: {
+    approve: { label: "Approve", description: "Start building it." },
+    refine: { label: "Ask for changes", description: "Tell the agent what to change in the spec." },
+    "review-doc": {
+      label: "See a visual review first",
+      description: "The agent writes a review doc with diagrams and mockups, then asks again.",
+    },
+  },
+  G5: {
+    approve: { label: "Approve", description: "Mark the task done and go on to commit." },
+    "request changes": {
+      label: "Request changes",
+      description: "Tell the agent what to change; QA and the code review run again.",
+    },
+  },
+  G6: {
+    yes: { label: "Commit", description: "The agent commits this change's spec, code and tests." },
+    no: { label: "Don't commit", description: "The change ends, and nothing is committed." },
+  },
+  skip: {
+    yes: { label: "Skip it", description: "The step is recorded as skipped." },
+    no: { label: "Don't skip", description: "The step runs as usual." },
+  },
+  resume: {
+    yes: { label: "Continue", description: "Try again, with the QA and review counts started again." },
+    no: { label: "End the change", description: "Nothing is committed, and the task stays as it is." },
+  },
+  end: {
+    yes: { label: "End it and start the new one", description: "Its uncommitted files stay as they are." },
+    no: { label: "Keep it", description: "The new change isn't started." },
+  },
+};
+
+export interface AnswerChoice {
+  readonly answer: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+/** FR-MCP-057: the allowed answers of a waiting question, with their labels. */
+export function answerChoices(
+  question: Pick<PendingQuestion, "kind" | "gate">,
+  answers: readonly string[],
+): AnswerChoice[] {
+  const labels =
+    question.kind === "gate"
+      ? question.gate === null
+        ? {}
+        : ANSWER_LABELS[question.gate]
+      : ANSWER_LABELS[question.kind];
+  return answers.map((answer) => ({
+    answer,
+    label: labels[answer]?.label ?? answer,
+    description: labels[answer]?.description ?? "",
+  }));
 }
 
 export function isNotesAnswer(answer: string): boolean {
@@ -354,7 +530,7 @@ export function applyAnswer(
   answer: string,
   context: { readonly approver: Approver; readonly notes: string | null; readonly now: string },
 ): Outcome {
-  if (!gateQuestion(state, gate).answers.includes(answer))
+  if (!gateAnswers(state, gate).includes(answer))
     return { refusal: `"${answer}" isn't an answer to ${GATE_TITLES[gate]}.` };
   const decided = touch(
     {

@@ -138,6 +138,38 @@ describe("QA: question text", () => {
     await expect.poll(async () => (await stateOf(root, taskChange.key))?.pending?.answer).toBe("approve");
   });
 
+  it("TC-MCP-098: a multi-line G1 question shows on separate lines, with all three labels, and the notes form names the label", async () => {
+    const question = 'Approve the spec change for task #2 (spec "refunds")?\n\nAdds X.\n\n+ FR-X-003 timer';
+    const { root, taskChange } = await project({ ...G1, question });
+    const { gui } = await start(root);
+    const page = await openPage(gui);
+    const section = await openTask2(page);
+    expect(await section.locator(".question").textContent()).toBe(question);
+    const lines = await section.locator(".question").evaluate((node) => (node as HTMLElement).innerText.split("\n"));
+    expect(lines).toEqual(question.split("\n"));
+    expect(await section.locator("[data-answer]").allTextContents()).toEqual([
+      "Approve",
+      "Ask for changes",
+      "See a visual review first",
+    ]);
+    await section.locator('[data-answer="refine"]').click();
+    expect(await section.locator("label").textContent()).toBe("Notes for the agent, for Ask for changes (optional)");
+    expect(await section.locator('[data-focus="send-answer"]').textContent()).toBe("Send Ask for changes");
+    await section.locator("textarea").fill("Name the limit.");
+    await section.locator('[data-focus="send-answer"]').click();
+    await expect
+      .poll(async () => (await stateOf(root, taskChange.key))?.pending)
+      .toMatchObject({ answer: "refine", notes: "Name the limit." });
+  });
+
+  it("a gate question with no gate shows the answers themselves", async () => {
+    const { root } = await project({ ...G1, gate: null, answers: ["approve", "custom"] });
+    const { gui } = await start(root);
+    const page = await openPage(gui);
+    const section = await openTask2(page);
+    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["approve", "custom"]);
+  });
+
   it("a question holding HTML is shown as text, not markup", async () => {
     const html = '<img src=x onerror="window.__pwned=1"><b>bold</b>';
     const { root, taskChange } = await project({ ...G1, question: html });
@@ -211,7 +243,7 @@ describe("QA: skip and resume questions", () => {
     const { gui } = await start(root);
     const page = await openPage(gui);
     const section = await openTask2(page);
-    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["yes", "no"]);
+    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["Skip it", "Don't skip"]);
     await section.locator('[data-answer="yes"]').click();
     await expect.poll(async () => (await stateOf(root, taskChange.key))?.pending).toMatchObject({ answer: "yes" });
     await page.keyboard.press("Escape");

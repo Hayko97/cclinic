@@ -1,11 +1,12 @@
 /** The MCP server's tools and resources: the change workflow and the tasks (spec: mcp-server). */
-import { SPEC_FILES } from "../core/constants/paths.js";
+import { REVIEWS_FOLDER, SPEC_FILES, SPECS_FOLDER_NAME } from "../core/constants/paths.js";
 import { NOT_SET_UP_MESSAGE } from "../core/constants/plugin.js";
 import { RESOURCE_URIS } from "../core/constants/workflow.js";
 import { UsageError } from "../core/errors.js";
 import { specNameSchema, taskInputSchema, type Task, type TaskInput, type TaskStatus } from "../core/tasks.js";
 import {
   advanceInputSchema,
+  answerChoices,
   applyAnswer,
   autoStatusInputSchema,
   beginChange,
@@ -15,6 +16,7 @@ import {
   checkSkip,
   CONFIRM_ANSWERS,
   describeChange,
+  diffRequirements,
   endCommittedChange,
   endForNewChange,
   endQuestion,
@@ -41,11 +43,15 @@ import {
   taskIdInputSchema,
   tasksListInputSchema,
   withPending,
+  type AnswerChoice,
   type Approver,
   type AskedGate,
+  type GateFacts,
   type InputSchema,
   type Outcome,
   type PendingQuestion,
+  type Question,
+  type RequirementChange,
   type WorkflowState,
 } from "../core/workflow.js";
 
@@ -108,6 +114,7 @@ export interface WorkflowPorts {
   askUser(question: {
     readonly question: string;
     readonly answers: readonly string[];
+    readonly choices: readonly AnswerChoice[];
     readonly isNotesAsked: boolean;
   }): Promise<UserReply>;
   currentBranch(): Promise<string | undefined>;
@@ -120,6 +127,10 @@ export interface WorkflowPorts {
   readRun(runId: string | undefined): Promise<RunSummary | undefined>;
   startPreview(): Promise<{ readonly isRunning: boolean; readonly detail: string }>;
   readDocument(relativePath: string): Promise<string | undefined>;
+  /** FR-MCP-054: a project document as it was at `commit`; null when it didn't exist then, undefined when Git fails. */
+  readDocumentAt(commit: string, relativePath: string): Promise<string | null | undefined>;
+  /** The project documents' folder, relative to the project, as the user would open it. */
+  readonly documentsFolder: string;
   now(): string;
 }
 
@@ -201,7 +212,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
   const askUser = async (
     state: WorkflowState,
     question: Omit<PendingQuestion, "question" | "answers" | "answer" | "notes">,
-    asked: { readonly question: string; readonly answers: readonly string[] },
+    asked: Question,
   ): Promise<{ readonly answer: string; readonly notes: string | null } | Reply> => {
     const waiting = state.pending;
     if (
@@ -219,7 +230,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     await ports.states.save(
       withPending(
         state,
-        { ...question, ...asked, answers: [...asked.answers], answer: null, notes: null },
+        { ...question, question: asked.question, answers: [...asked.answers], answer: null, notes: null },
         ports.now(),
       ),
     );
@@ -228,6 +239,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         status: "waiting-for-approval",
         question: asked.question,
         answers: asked.answers,
+        choices: asked.choices,
         message: `Your tool can't show this question. Ask the user to answer it by running "${APPROVE_COMMAND}" in their own terminal, then call this tool again. Never run it yourself.`,
       }),
       isError: false,
@@ -241,7 +253,11 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     pending: Omit<PendingQuestion, "question" | "answers" | "answer" | "notes">,
     question: string,
   ): Promise<boolean | Reply> => {
-    const answered = await askUser(state, pending, { question, answers: CONFIRM_ANSWERS });
+    const answered = await askUser(state, pending, {
+      question,
+      answers: CONFIRM_ANSWERS,
+      choices: answerChoices(pending, CONFIRM_ANSWERS),
+    });
     if (isReply(answered)) return answered;
     const waiting = state.pending;
     if (waiting?.kind === pending.kind && waiting.step === pending.step && waiting.gate === pending.gate)
@@ -255,7 +271,29 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     return files.filter((_, index) => found[index] === undefined);
   };
 
-  const advance = (to: WorkflowState["step"]) =>
+  /** FR-MCP-054: what changed in the spec's requirements since the change started. */
+  const requirementChanges = async (state: WorkflowState): Promise<readonly RequirementChange[] | null> => {
+    if (state.baseCommit === null) return null;
+    const specFile = `${SPECS_FOLDER_NAME}/${state.spec}/${SPEC_FILES.SPEC}`;
+    const before = await ports.readDocumentAt(state.baseCommit, specFile);
+    if (before === undefined) return null;
+    return diffRequirements(before ?? undefined, await ports.readDocument(specFile));
+  };
+
+  const gateFacts = async (state: WorkflowState, gate: AskedGate, summary: string | undefined): Promise<GateFacts> => {
+    const specFolder = `${ports.documentsFolder}/${SPECS_FOLDER_NAME}/${state.spec}`;
+    return {
+      summary,
+      requirementChanges: gate === "G1" ? await requirementChanges(state) : [],
+      specPaths: [
+        ...Object.values(SPEC_FILES).map((file) => `${specFolder}/${file}`),
+        ...(state.isReviewDocWritten ? [`${REVIEWS_FOLDER}/${state.spec}/review.md`] : []),
+      ],
+      changedFiles: gate === "G6" ? await ports.changedFiles() : [],
+    };
+  };
+
+  const advance = (to: WorkflowState["step"], summary: string | undefined) =>
     withOpen(async (state) => {
       const check = checkAdvance(state, to, to === "implement" ? await missingSpecFiles(state.spec) : []);
       if ("refusal" in check) return refused(check.refusal);
@@ -264,7 +302,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       const answered = await askUser(
         state,
         { kind: "gate", gate, step: null, reason: null },
-        gateQuestion(state, gate),
+        gateQuestion(state, gate, await gateFacts(state, gate, summary)),
       );
       if (isReply(answered)) return answered;
       const outcome = applyAnswer(state, gate, answered.answer, {
@@ -328,9 +366,12 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     {
       name: "workflow_advance",
       description:
-        "Moves the change to the next step: implement, qa, review, preview, approval, commit or done. Refused if its gate hasn't passed. At the spec, approval and commit gates, the user is asked; never answer for them.",
+        "Moves the change to the next step: implement, qa, review, preview, approval, commit or done. Refused if its gate hasn't passed. At the spec, approval and commit gates, the user is asked; never answer for them. At those gates, pass a summary of what the user approves: for implement, the spec change in one sentence and its open questions; for commit, what was built, each requirement with pass or fail, and the manual test steps; for done, the commit message.",
       inputSchema: advanceInputSchema,
-      run: (input) => advance(advanceInputSchema.parse(input).to),
+      run: (input) => {
+        const { to, summary } = advanceInputSchema.parse(input);
+        return advance(to, summary);
+      },
     },
     {
       name: "workflow_skip",

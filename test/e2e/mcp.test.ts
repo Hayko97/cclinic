@@ -236,6 +236,15 @@ describe("luseen mcp and approve, QA", () => {
     expect(result.output).toContain("No question is waiting");
   });
 
+  it.skipIf(!isPseudoTerminalAvailable)(
+    "TC-MCP-094: luseen approve shows each answer's label and what happens next",
+    async () => {
+      const result = approveInTerminal(await waitingProject());
+      expect(result.output).toContain("Approve — Start building it.");
+      expect(result.output).toContain("Ask for changes — Tell the agent what to change in the spec.");
+    },
+  );
+
   it("TC-MCP-008: the install prints the Codex block and writes nothing outside the project", () => {
     const root = makeTempFolder();
     writeProject(root, { "src/a.ts": "export const a = 1;\n" });

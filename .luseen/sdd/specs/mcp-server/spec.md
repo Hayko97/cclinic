@@ -84,6 +84,12 @@ begin → spec ─[G1 spec approved]→ implement → qa ─[G2 QA passed]→ re
 |---|---|---|---|
 | FR-MCP-028 | In manual mode, the server must ask each gate question through MCP elicitation, with the allowed answers as a fixed list. No tool input may count as an approval. A declined or cancelled question must leave the gate closed. | confirmed | `src/adapters/mcp/mcp-server.ts`, `src/cli/mcp-command.ts`, `src/core/workflow.ts`, `src/application/workflow-tools.ts`, `src/core/workflow.test.ts`, `test/integration/mcp-server.test.ts`, `user request` |
 | FR-MCP-029 | When the host doesn't declare elicitation support, a gate question must instead return `waiting-for-approval` with the question, the allowed answers, and the command `luseen approve`. `luseen approve` must show the waiting question and record the user's choice, and must refuse to run without a TTY, so an agent's shell can't answer it. | confirmed | `src/adapters/mcp/mcp-server.ts`, `src/cli/mcp-command.ts`, `src/core/workflow.ts`, `src/application/workflow-tools.ts`, `src/core/workflow.test.ts`, `test/integration/mcp-server.test.ts`, `user request` |
+| FR-MCP-053 | `workflow_advance` must accept an optional `summary` (1 to 1,500 characters, secrets redacted) and use it only when the advance asks the user a gate question (G1, G5, G6); at other steps a valid summary must be ignored. A summary that is empty, only spaces, or over 1,500 characters must be refused at every step, changing nothing. The tool's description must say what to put in it: for `implement` (G1), the spec change in one sentence and its open questions; for `commit` (G5), what was built, each requirement with pass or fail, and the manual test steps; for `done` (G6), the commit message. | confirmed | `src/core/workflow.ts:72`, `src/application/workflow-tools.ts`, `test/integration/mcp-server.test.ts`, `user request` (task #58) |
+| FR-MCP-054 | The G1 question must read, in this order: "Approve the spec change for <subject>?"; the agent's summary; the requirements of the spec's `spec.md` added (`+`), changed (`~`) and removed (`-`) since `baseCommit`, one line each with the ID and the requirement's first 80 characters, at most 10 lines and then "… and <n> more"; and "Read it:" with the paths of the spec's three files, plus `.luseen/reviews/<spec>/review.md` once a review doc was written. When no requirement changed it must say "No requirement changed in spec.md". When `baseCommit` is null or Git fails, it must say "Requirement changes: unknown (no starting commit)". | confirmed | `src/core/workflow.ts:366-427`, `src/application/workflow-tools.ts:275-295`, `src/adapters/git/git-repository.ts:212`, `src/core/workflow.test.ts`, `test/integration/mcp-server.test.ts`, `user request` (task #58) |
+| FR-MCP-055 | The G5 question must read, in this order: "Approve the implementation of <subject>?"; the agent's summary; "QA: <n> runs, the last one passed"; "Code review: <verdict>, open findings: <n> blocking, <n> should-fix, <n> nit" from the latest review; "Preview: <detail>" or "Preview: none"; and "Skipped: <steps>" when any step was skipped. | confirmed | `src/core/workflow.ts:427`, `src/core/workflow.test.ts`, `user request` (task #58) |
+| FR-MCP-056 | The G6 question must read, in this order: "Commit this change to <subject>?"; the agent's summary, under "Commit message:"; and "<n> files:" with the files Git shows as changed, at most 15 and then "… and <n> more". When Git shows none it must say "Git shows no changed files". | confirmed | `src/core/workflow.ts:427`, `test/integration/mcp-server.test.ts`, `user request` (task #58) |
+| FR-MCP-057 | Every allowed answer of a gate, skip, resume or end question must have a fixed label and a one-line description of what happens next, as in the "Answer labels" table. The recorded answer must stay the same value as today. MCP elicitation must show the labels as the choices' titles, `luseen approve` must show "<label> — <description>", the GUI must show the label on each answer button, and the `waiting-for-approval` reply must add `choices`, a list of `{ answer, label, description }`. | confirmed | `src/core/workflow.ts:453-500`, `src/adapters/mcp/mcp-server.ts:80`, `src/cli/mcp-command.ts:260`, `src/core/canvas.ts`, `src/gui/panel.js`, `test/integration/mcp-server.test.ts`, `test/e2e/mcp.test.ts`, `test/integration/gui-answers.test.ts`, `user request` (task #58) |
+| FR-MCP-058 | When the agent gives no summary at G1, G5 or G6, the question must still be asked, with "The agent gave no summary." in the summary's place. Every gate question must keep its line breaks wherever it is shown (MCP elicitation, `luseen approve`, the GUI) and be at most 4,000 characters, the agent's summary being cut first, ending with "…". | confirmed | `src/core/workflow.ts:427`, `src/core/constants/workflow.ts:62`, `test/integration/mcp-server.test.ts`, `test/integration/qa-approval-questions.test.ts`, `user request` (task #58) |
 | FR-MCP-030 | Every gate decision must be recorded with the gate, the answer, the approver (`user` or `pm-agent`), the time, and any notes or feedback. | confirmed | `src/adapters/mcp/mcp-server.ts`, `src/cli/mcp-command.ts`, `src/core/workflow.ts`, `src/application/workflow-tools.ts`, `src/core/workflow.test.ts`, `test/integration/mcp-server.test.ts`, `user request` |
 
 ### Auto mode
@@ -116,6 +122,26 @@ begin → spec ─[G1 spec approved]→ implement → qa ─[G2 QA passed]→ re
 | FR-MCP-046 | `luseen mcp --plan <id>` must start the server for one planning session that the calling luseen process holds, as used by luseen-driven PM turns (roadmap-planning FR-PLAN-005). It must offer only `plan_status`, `plan_ask` (roadmap-planning FR-PLAN-062), `plan_suggest` and `plan_propose` for that session, refuse any other session ID, and never ask elicitation questions: an accepted `plan_propose` must return that the proposal is shown to the user, who answers in `luseen plan` or the GUI. An unknown or closed session ID must exit 2. | confirmed | `.luseen/sdd/specs/roadmap-planning/spec.md` FR-PLAN-005, FR-PLAN-045, `user request 2026-11-13` |
 | FR-MCP-048 | For a new-project session (roadmap-planning FR-PLAN-047), `luseen mcp --plan <id>` must also offer `brief_propose`, which takes `markdown` and `hasScreens`, checks them as in FR-PLAN-050, records an accepted brief as waiting, and returns that it's shown to the user. It must not write `README.md` or any project file. Other sessions must not offer it. | confirmed | `user request 2026-11-20` |
 
+### Answer labels
+
+FR-MCP-057's labels. The value in the first column is what's recorded.
+
+| Question | Answer | Label | Description |
+|---|---|---|---|
+| G1 | `approve` | Approve | Start building it. |
+| G1 | `refine` | Ask for changes | Tell the agent what to change in the spec. |
+| G1 | `review-doc` | See a visual review first | The agent writes a review doc with diagrams and mockups, then asks again. |
+| G5 | `approve` | Approve | Mark the task done and go on to commit. |
+| G5 | `request changes` | Request changes | Tell the agent what to change; QA and the code review run again. |
+| G6 | `yes` | Commit | The agent commits this change's spec, code and tests. |
+| G6 | `no` | Don't commit | The change ends, and nothing is committed. |
+| Skip | `yes` | Skip it | The step is recorded as skipped. |
+| Skip | `no` | Don't skip | The step runs as usual. |
+| Resume | `yes` | Continue | Try again, with the QA and review counts started again. |
+| Resume | `no` | End the change | Nothing is committed, and the task stays as it is. |
+| End | `yes` | End it and start the new one | Its uncommitted files stay as they are. |
+| End | `no` | Keep it | The new change isn't started. |
+
 ## Changes to other specs
 
 These specs were refined with this one:
@@ -123,7 +149,8 @@ These specs were refined with this one:
 - [automated-mode](../automated-mode/spec.md): each task's developer agent gets its own task server (FR-AUTO-035), the orchestrator commits or blocks from the workflow state (FR-AUTO-036), adds the server's cost (FR-AUTO-037), and auto mode gains a code review (FR-AUTO-038). FR-AUTO-018, 019, 021, 022 and 024 now say the task server runs those stages.
 - [agent-instructions](../agent-instructions/spec.md): `AGENTS.md` tells agents to use the tools when they're available (FR-INSTR-036) and never to approve for the user (FR-INSTR-037).
 - [code-review](../code-review/spec.md): reviews are reported with `review_report` (FR-CREV-022), and in auto mode the task server starts the reviewer (FR-CREV-023).
-- [cli-commands](../cli-commands/spec.md): the `mcp` (FR-CLI-028) and `approve` (FR-CLI-029) commands.
+- [cli-commands](../cli-commands/spec.md): the `mcp` (FR-CLI-028) and `approve` (FR-CLI-029) commands. `luseen approve` shows each answer's label and description (FR-MCP-057).
+- [gui](../gui/spec.md): FR-GUI-038's answer buttons show FR-MCP-057's labels, and the question keeps its line breaks (FR-MCP-058).
 - [quality-tooling](../quality-tooling/spec.md): the SDK stays in `src/adapters/mcp/` (FR-QUAL-021).
 
 ## Edge cases
@@ -135,6 +162,8 @@ These specs were refined with this one:
 - A change stopped at the QA limit whose work the user then committed by hand: the next `workflow_status` or `workflow_begin` ends it as committed outside the workflow (FR-MCP-050).
 - A change saved before `baseCommit` existed, with a clean tree: `workflow_begin` asks whether to end it (FR-MCP-051).
 - The user switched branches after starting a change: when the new `HEAD` doesn't descend from `baseCommit`, the change isn't ended by itself, and `workflow_begin` asks.
+- The spec's `spec.md` is new in this change: every requirement is listed as added, up to 10.
+- The agent's summary is 1,500 characters and the spec change has many requirements: the question stays within 4,000 characters, and the requirement list is kept whole.
 - The user cancels an approval question: the gate stays closed, and the agent can ask again with `workflow_advance`.
 - The host has no elicitation, and the agent runs `luseen approve` itself in a non-TTY shell: refused.
 - QA passes on its 3rd run, then the review finds a `should-fix`: the fix needs a 4th QA run, so the change stops until the user agrees through `workflow_resume`.

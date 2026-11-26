@@ -204,7 +204,11 @@ describe("answering from the page", () => {
     await page.locator("#needs-list .needs-item", { hasText: "Task #2" }).locator("button").click();
     const section = page.locator(".waiting-question");
     expect(await section.locator(".question").textContent()).toBe(G1_QUESTION);
-    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["approve", "refine", "review-doc"]);
+    expect(await section.locator("[data-answer]").allTextContents()).toEqual([
+      "Approve",
+      "Ask for changes",
+      "See a visual review first",
+    ]);
 
     await section.locator('[data-answer="refine"]').click();
     const notes = section.locator("textarea");
@@ -224,12 +228,22 @@ describe("answering from the page", () => {
     expect(await page.locator(".waiting-question").count()).toBe(0);
   });
 
+  it("TC-MCP-098: a waiting question keeps its line breaks, and its buttons show the answers' labels", async () => {
+    const { root } = await project();
+    const page = await openPage(root);
+    await page.locator("#needs-you").click();
+    await page.locator("#needs-list .needs-item", { hasText: "Task #2" }).locator("button").click();
+    const section = page.locator(".waiting-question");
+    expect(await section.locator(".question").evaluate((node) => getComputedStyle(node).whiteSpace)).toBe("pre-wrap");
+    expect(await section.locator('[data-answer="review-doc"]').textContent()).toBe("See a visual review first");
+  });
+
   it("TC-GUI-127: a change with no task shows its question in its change panel, and yes is recorded with no notes", async () => {
     const { root, branchChange } = await project();
     const page = await openPage(root);
     await page.locator(`[data-key="change-${branchChange.key}"]`).click();
     const section = page.locator(".waiting-question");
-    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["yes", "no"]);
+    expect(await section.locator("[data-answer]").allTextContents()).toEqual(["Commit", "Don't commit"]);
     await section.locator('[data-answer="yes"]').click();
     await expect
       .poll(async () => (await stateOf(root, branchChange.key))?.pending)
