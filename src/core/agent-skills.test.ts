@@ -1062,6 +1062,28 @@ describe("the save-findings question with the luseen MCP tools (FR-INSTR-042)", 
     expect(render("implement-spec")).toContain(rule);
   });
 
+  it("TC-INSTR-076: AGENTS.md reports uncommitted work first, and keeps files already uncommitted out", () => {
+    expect(AGENT_WORKFLOW).toContain(
+      "When `workflow_status` reports uncommitted work, report it before acting on the prompt, once per conversation and again only when it changes: each change or task with its state and its count of uncommitted files, and the count of files that belong to no change.",
+    );
+    expect(AGENT_WORKFLOW).toContain(
+      "Without the tools, follow the steps below. Then, at the start of a change, run `git status --short` and say which files were already uncommitted, so they stay out of its commit unless the user asks.",
+    );
+  });
+
+  it("TC-INSTR-077: AGENTS.md and implement-spec commit only the files the commit reply lists", () => {
+    expect(AGENT_WORKFLOW).toContain(
+      "At the commit, commit only the files the tool's reply lists, staged by path; for a file it says also holds another change's work, stage only this change's part, or ask the user.",
+    );
+    expect(render("implement-spec")).toContain(
+      "with the luseen MCP tools, only the files `workflow_advance`'s commit reply lists, and for a file it says also holds another change's work, only this change's part, or ask the user.",
+    );
+  });
+
+  it("TC-INSTR-078: the section stays under 200 lines with the uncommitted-work rules", () => {
+    expect(renderAgentsBlock(".luseen/sdd").split("\n").length).toBeLessThan(200);
+  });
+
   it("TC-INSTR-070, TC-SKILL-053: AGENTS.md and the skills word the card the same way", () => {
     const format =
       "Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text";

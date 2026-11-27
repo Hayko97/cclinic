@@ -14,6 +14,10 @@ import { makeTempFolder, writeProject } from "../support/helpers.js";
 /** No process has this ID: process IDs are far smaller on every supported system. */
 const ENDED_PID = 2 ** 30;
 const HOOK = {
+  matcher: "mcp__luseen__.*|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
+  hooks: [{ type: "command", command: "npx luseen session-link" }],
+};
+const CARD_HOOK = {
   matcher: "mcp__luseen__.*|AskUserQuestion",
   hooks: [{ type: "command", command: "npx luseen session-link" }],
 };
@@ -133,6 +137,14 @@ describe(".claude/settings.json", () => {
     writeProject(changed, { [SETTINGS]: mine });
     expect(await install(changed)).toBe("skipped: not created by luseen");
     expect(settings(changed)).toBe(mine);
+  });
+
+  it("TC-MCP-124: luseen's hook from before file edits is replaced by the one that also matches file tools", async () => {
+    const root = makeTempFolder();
+    writeProject(root, { [SETTINGS]: JSON.stringify({ permissions: DENY, hooks: { PostToolUse: [CARD_HOOK] } }) });
+    expect(await install(root)).toBe("updated");
+    expect(JSON.parse(settings(root))).toEqual({ permissions: DENY, hooks: { PostToolUse: [HOOK] } });
+    expect(await install(root)).toBe("unchanged");
   });
 
   it("TC-MCP-110: the deny rule is added next to the user's own permission rules", async () => {

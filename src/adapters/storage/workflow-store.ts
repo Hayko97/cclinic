@@ -1,10 +1,15 @@
 /** The saved state of each change in `.luseen/workflow/`, one file per change (FR-MCP-038). */
 import { existsSync } from "node:fs";
-import { readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { LOCK_WAIT_MS } from "../../core/constants/limits.js";
 import { JSON_INDENT } from "../../core/constants/terminal.js";
-import { STATE_LOCK_FILE, STATE_LOCK_STALE_MS, WORKFLOW_FOLDER } from "../../core/constants/workflow.js";
+import {
+  ENDED_CHANGES_FOLDER,
+  STATE_LOCK_FILE,
+  STATE_LOCK_STALE_MS,
+  WORKFLOW_FOLDER,
+} from "../../core/constants/workflow.js";
 import { UsageError } from "../../core/errors.js";
 import { redact } from "../../core/redaction.js";
 import { listFolder } from "./folder-listing.js";
@@ -13,6 +18,10 @@ import { ensureIgnoredFolder } from "./document-store.js";
 import { takeLock } from "./file-lock.js";
 
 const STATE_EXTENSION = ".json";
+/** The keys `stateKey` makes, the only ones used in a kept file's name. */
+const SAFE_KEY = /^[\w.-]+$/;
+/** The first copy of a kept file's name is numbered 2, as the original counts as the first. */
+const FIRST_COPY_NUMBER = 2;
 
 export interface WorkflowStore {
   list(): Promise<readonly WorkflowState[]>;
@@ -30,6 +39,12 @@ export interface WorkflowStore {
     key: string,
     decide: (state: WorkflowState | undefined) => { readonly save?: WorkflowState; readonly value: T },
   ): Promise<T>;
+  /** FR-MCP-066: the ended changes kept while their files are uncommitted. Unreadable ones are left out. */
+  listEnded(): Promise<readonly WorkflowState[]>;
+  /** FR-MCP-066: moves the ended change saved under `key` to the kept changes, if there is one. */
+  keepEnded(key: string): Promise<void>;
+  /** FR-MCP-066: deletes a kept ended change. */
+  removeEnded(state: WorkflowState): Promise<void>;
 }
 
 /**
@@ -51,8 +66,8 @@ async function withLock<T>(folder: string, signal: AbortSignal, run: () => Promi
 type LinkedSession = WorkflowState["sessions"][number];
 
 /**
- * Sessions are only ever added, and their times only move outwards, so a save from a state read earlier
- * never drops a session a hook linked since, or moves its last-seen time back.
+ * Sessions and files are only ever added, and session times only move outwards, so a save from a state read
+ * earlier never drops a session or a file a hook recorded since, or moves a last-seen time back (FR-MCP-064).
  */
 function withLinkedSessions(state: WorkflowState, saved: WorkflowState | undefined): WorkflowState {
   // A key is reused by the next change on the same task or branch, which starts with no sessions.
@@ -71,7 +86,22 @@ function withLinkedSessions(state: WorkflowState, saved: WorkflowState | undefin
           },
     );
   }
-  return { ...state, sessions: [...merged.values()] };
+  const files = [...new Set([...saved.files, ...state.files])].sort();
+  return { ...state, sessions: [...merged.values()], files };
+}
+
+/** FR-MCP-066: `<key>-<YYYYMMDDTHHmmss>.json`, from when the change started, with `-2`, `-3`… when it's taken. */
+function endedFileName(state: WorkflowState, taken: readonly string[]): string {
+  const stamp = state.startedAt.replace(/[-:]/g, "").replace(/\..*$/, "").replace(/Z$/, "");
+  const base = `${state.key}-${stamp}`;
+  let name = `${base}${STATE_EXTENSION}`;
+  for (let copy = FIRST_COPY_NUMBER; taken.includes(name); copy += 1)
+    name = `${base}-${String(copy)}${STATE_EXTENSION}`;
+  return name;
+}
+
+function isSameChange(first: WorkflowState, second: WorkflowState): boolean {
+  return first.key === second.key && first.startedAt === second.startedAt;
 }
 
 export function workflowFolder(target: string): string {
@@ -112,8 +142,41 @@ export function openWorkflowStore(target: string): WorkflowStore {
     );
     return states.filter((state): state is WorkflowState => state !== undefined);
   };
+  const endedFolder = path.join(folder, ENDED_CHANGES_FOLDER);
   return {
     list,
+    listEnded: async () => {
+      const names = await readdir(endedFolder).catch(() => []);
+      const results = await Promise.allSettled(
+        names.filter((name) => name.endsWith(STATE_EXTENSION)).map((name) => readState(path.join(endedFolder, name))),
+      );
+      return results.flatMap((result) =>
+        result.status === "fulfilled" && result.value !== undefined ? [result.value] : [],
+      );
+    },
+    keepEnded: async (key) => {
+      if (!existsSync(folder)) return;
+      await withLock(folder, AbortSignal.timeout(LOCK_WAIT_MS), async () => {
+        // Looked up among the saved states, so the key is never used to build a path.
+        const ended = (await list()).find((state) => state.key === key && !isOpenChange(state));
+        if (ended === undefined || !SAFE_KEY.test(ended.key)) return;
+        await mkdir(endedFolder, { recursive: true });
+        const taken = await readdir(endedFolder);
+        await rename(
+          path.join(folder, `${ended.key}${STATE_EXTENSION}`),
+          path.join(endedFolder, endedFileName(ended, taken)),
+        );
+      });
+    },
+    removeEnded: (state) =>
+      withLock(folder, AbortSignal.timeout(LOCK_WAIT_MS), async () => {
+        // Found among the files listed there, so a key never reaches outside the folder.
+        for (const name of await readdir(endedFolder).catch((): string[] => [])) {
+          if (!name.endsWith(STATE_EXTENSION)) continue;
+          const kept = await readState(path.join(endedFolder, name)).catch(() => undefined);
+          if (kept !== undefined && isSameChange(kept, state)) await rm(path.join(endedFolder, name));
+        }
+      }),
     listReadable: async () => {
       // A folder that can't be read is a problem to show, not an empty list (FR-GUI-014).
       const listing = await listFolder(folder);

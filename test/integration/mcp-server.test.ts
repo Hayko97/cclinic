@@ -607,7 +607,7 @@ describe("approval questions explain what's approved", () => {
     await driveTo(call, "approval");
     await call("workflow_advance", { to: "commit" });
     await call("workflow_advance", { to: "done" });
-    expect(asked[2]?.message).toContain("Git shows no changed files");
+    expect(asked[2]?.message).toContain("This change has no uncommitted files");
   });
 
   it("TC-MCP-093: the answers have labels, and picking one records the same answer", async () => {
@@ -1250,6 +1250,8 @@ describe("an open change and Git", () => {
 
   it("TC-MCP-084: on yes, a change with no base commit ends, the new one starts, and uncommitted files stay", async () => {
     const root = makeProject([[]]);
+    // Already uncommitted when the change starts, so neither is the change's own (FR-MCP-064).
+    writeProject(root, { "src/a.ts": "a0\n" });
     const { call, asked } = await connect(root, ["yes"]);
     await call("workflow_begin", { changeType: "feature", spec: SPEC, taskId: 1 });
     expect(savedState(root, "task-1")["baseCommit"]).toBeNull();
@@ -1306,13 +1308,16 @@ describe("an open change and Git", () => {
           else states[index] = state;
           return Promise.resolve();
         },
+        listEnded: () => Promise.resolve([]),
+        keepEnded: () => Promise.resolve(),
+        removeEnded: () => Promise.resolve(),
       },
       useTasks: (_, run) => run(undefined),
       roadmapText: () => "",
       askUser,
       currentBranch: () => Promise.resolve("main"),
       headCommit: () => Promise.resolve("a".repeat(40)),
-      readWorkSince: () => Promise.resolve({ laterCommit: null, uncommittedFiles: 0 }),
+      readWorkSince: () => Promise.resolve({ laterCommit: null, uncommittedFiles: [] }),
       changedFiles: () => Promise.resolve([]),
       runHoldingTask: () => Promise.resolve(undefined),
       readRun: () => Promise.resolve(undefined),

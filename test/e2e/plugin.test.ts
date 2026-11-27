@@ -194,7 +194,7 @@ function expectServerAndHook(root: string): void {
     hooks: {
       PostToolUse: [
         {
-          matcher: "mcp__luseen__.*|AskUserQuestion",
+          matcher: "mcp__luseen__.*|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
           hooks: [{ type: "command", command: "npx luseen session-link" }],
         },
       ],

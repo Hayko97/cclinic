@@ -32,15 +32,27 @@ export const SESSION_LINK_COMMAND = "session-link";
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
 /** FR-MCP-059: the MCP client name Claude Code sends, checked with Claude Code 2.1.332. */
 export const CLAUDE_MCP_CLIENT_NAME = "claude-code";
+/** FR-MCP-064: Claude Code's file tools, whose edits the hook adds to the open change's files. */
+export const FILE_EDIT_TOOLS: readonly string[] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 export const SESSION_LINK_HOOK = {
-  matcher: `mcp__${MCP_SERVER_NAME}__.*|${ASK_USER_QUESTION_TOOL}`,
+  matcher: [`mcp__${MCP_SERVER_NAME}__.*`, ASK_USER_QUESTION_TOOL, ...FILE_EDIT_TOOLS].join("|"),
   hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
 } as const;
-/** FR-MCP-060: the entry luseen wrote before card answers, replaced while unchanged. */
-export const PREVIOUS_SESSION_LINK_HOOK = {
-  matcher: `mcp__${MCP_SERVER_NAME}__.*`,
-  hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
-} as const;
+/** FR-MCP-060: the entries luseen wrote before card answers and before file edits, replaced while unchanged. */
+export const PREVIOUS_SESSION_LINK_HOOKS = [
+  {
+    matcher: `mcp__${MCP_SERVER_NAME}__.*`,
+    hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
+  },
+  {
+    matcher: `mcp__${MCP_SERVER_NAME}__.*|${ASK_USER_QUESTION_TOOL}`,
+    hooks: [{ type: "command", command: `npx ${PRODUCT_NAME} ${SESSION_LINK_COMMAND}` }],
+  },
+] as const;
+/** FR-MCP-066: where ended changes are kept while their files are uncommitted, inside the workflow folder. */
+export const ENDED_CHANGES_FOLDER = "ended";
+/** FR-MCP-065, FR-MCP-067: how many paths the uncommitted-work report, a saved task and the end question list. */
+export const UNCOMMITTED_LIST_LIMITS = { reportFiles: 30, taskFiles: 30, questionFiles: 10 } as const;
 /** FR-MCP-063: keeps agents' file tools out of the workflow state. */
 export const WORKFLOW_DENY_RULE = `Edit(${WORKFLOW_FOLDER}/**)`;
 /** FR-CLI-034: what cclinic installed, replaced by the entries above when unchanged. */

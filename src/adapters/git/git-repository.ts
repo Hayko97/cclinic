@@ -230,22 +230,23 @@ function isLocalOnlyFile(file: string): boolean {
 }
 
 /**
- * What Git shows since a change started at `baseCommit` (FR-MCP-050, FR-MCP-051): HEAD's short hash when it's a
- * later commit that has `baseCommit` as an ancestor, and how many files have uncommitted changes, leaving out
- * luseen's own. Undefined when Git fails.
+ * What Git shows since a change started at `baseCommit` (FR-MCP-050, FR-MCP-051, FR-MCP-064): HEAD's short hash
+ * when it's a later commit that has `baseCommit` as an ancestor, and the files with uncommitted changes, relative
+ * to `target` and sorted, leaving out luseen's own. Undefined when Git fails.
  */
 export async function readWorkSince(
   target: string,
   baseCommit: string | null,
   options: GitOptions,
-): Promise<{ readonly laterCommit: string | null; readonly uncommittedFiles: number } | undefined> {
+): Promise<{ readonly laterCommit: string | null; readonly uncommittedFiles: readonly string[] } | undefined> {
   const excluded = UNCOMMITTED_WORK_EXCLUDED_PATHS.map((item) => `:(exclude)${item}`);
   const status = await runGit(
     ["status", "--porcelain", "--untracked-files=all", "-z", "--", ":/", ...excluded],
     target,
     options,
   );
-  if (!status.isOk) return undefined;
+  const prefix = await runGit(["rev-parse", "--show-prefix"], target, options);
+  if (!status.isOk || !prefix.isOk) return undefined;
   // New local-only files (automated-mode FR-AUTO-045), such as a `.env` that `.gitignore` doesn't list, are never
   // committed, so they aren't uncommitted work (code review run 1). A tracked one that changed is (QA run 4, DEF-2).
   const untracked = new Set(
@@ -254,9 +255,12 @@ export async function readWorkSince(
       .filter((entry) => entry.startsWith(UNTRACKED_STATUS))
       .map((entry) => entry.slice(UNTRACKED_STATUS.length)),
   );
-  const uncommittedFiles = parsePorcelainPaths(status.stdout).filter(
-    (file) => !(untracked.has(file) && isLocalOnlyFile(file)),
-  ).length;
+  // Git lists paths from the repository's top; a project in a subfolder sees them from its own folder.
+  const projectFolder = prefix.stdout.trim().replace(/\/$/, "") || ".";
+  const uncommittedFiles = parsePorcelainPaths(status.stdout)
+    .filter((file) => !(untracked.has(file) && isLocalOnlyFile(file)))
+    .map((file) => path.posix.relative(projectFolder, file))
+    .sort();
   const head = await readHeadCommit(target, options);
   if (baseCommit === null || head === null || head === baseCommit) return { laterCommit: null, uncommittedFiles };
   const ancestor = await runGit(["merge-base", "--is-ancestor", baseCommit, head], target, options);

@@ -29,7 +29,14 @@ import {
 const NOW = "2026-11-10T09:00:00.000Z";
 const NO_NOTES = { approver: "user", notes: null, now: NOW } as const;
 const FINDINGS = { blocking: 0, shouldFix: 1, nit: 0 };
-const NO_FACTS: GateFacts = { summary: undefined, requirementChanges: [], specPaths: [], changedFiles: [] };
+const NO_FACTS: GateFacts = {
+  summary: undefined,
+  requirementChanges: [],
+  specPaths: [],
+  changedFiles: [],
+  isOwnFiles: false,
+  otherUncommittedFiles: 0,
+};
 
 function begin(changeType: "feature" | "bug" | "no-behaviour" = "feature", taskId?: number): WorkflowState {
   return beginChange(

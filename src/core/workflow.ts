@@ -90,7 +90,7 @@ export const autoStatusInputSchema = z.strictObject({
 
 const atSchema = z.string();
 const pendingSchema = z.strictObject({
-  kind: z.enum(["gate", "skip", "resume", "end"]),
+  kind: z.enum(["gate", "skip", "resume", "end", "end-files"]),
   gate: z.enum(ASKED_GATES as [AskedGate, ...AskedGate[]]).nullable(),
   step: z.enum(SKIPPABLE_STEPS).nullable(),
   reason: z.string().nullable(),
@@ -153,6 +153,10 @@ export const workflowStateSchema = z.strictObject({
     .default([]),
   /** FR-MCP-049: the commit HEAD pointed to when the change started. Older states have none. */
   baseCommit: z.string().nullable().default(null),
+  /** FR-MCP-064: the files this change touched, relative to the project. Older states have none. */
+  files: z.array(z.string()).default([]),
+  /** FR-MCP-064: the files already uncommitted when the change started; null in older states. */
+  filesAtStart: z.array(z.string()).nullable().default(null),
   startedAt: atSchema,
   updatedAt: atSchema,
 });
@@ -165,6 +169,8 @@ export type InputSchema = z.ZodObject;
 
 /** A step that changed the state, or a refusal that changed nothing. */
 export type Outcome = { readonly state: WorkflowState; readonly message: string } | { readonly refusal: string };
+
+type QuestionKind = Exclude<PendingQuestion["kind"], "gate">;
 
 export interface Question {
   readonly question: string;
@@ -235,6 +241,7 @@ export function beginChange(
     readonly approverMode: Approver;
     readonly now: string;
     readonly baseCommit?: string | null;
+    readonly filesAtStart?: readonly string[] | null;
   },
 ): WorkflowState {
   const isBehaviourKept = input.changeType === "no-behaviour";
@@ -265,6 +272,9 @@ export function beginChange(
     costUsd: 0,
     sessions: [],
     baseCommit: context.baseCommit ?? null,
+    files: [],
+    filesAtStart:
+      context.filesAtStart === undefined || context.filesAtStart === null ? null : [...context.filesAtStart],
     startedAt: context.now,
     updatedAt: context.now,
   };
@@ -344,8 +354,12 @@ export interface GateFacts {
   readonly requirementChanges: readonly RequirementChange[] | null;
   /** G1: the spec's files, and the review doc once written, as the user would open them. */
   readonly specPaths: readonly string[];
-  /** G6: the files Git shows as changed. */
+  /** G6: the change's own uncommitted files (FR-MCP-064), or every file Git shows as changed for an older change. */
   readonly changedFiles: readonly string[];
+  /** G6: whether `changedFiles` are the change's own (FR-MCP-056). */
+  readonly isOwnFiles: boolean;
+  /** G6: uncommitted files that aren't the change's own, which stay out of the commit. */
+  readonly otherUncommittedFiles: number;
 }
 
 export interface RequirementChange {
@@ -420,9 +434,19 @@ function resultLines(state: WorkflowState): string[] {
   ];
 }
 
-function fileLines(files: readonly string[]): string[] {
-  if (files.length === 0) return ["Git shows no changed files"];
-  return [`${plural(files.length, "file")}:`, ...capped(files, APPROVAL_QUESTION_LIMITS.fileLines)];
+function fileLines(facts: GateFacts): string[] {
+  const files = facts.changedFiles;
+  // A change saved before FR-MCP-064 lists whatever Git shows, as before.
+  if (!facts.isOwnFiles) {
+    if (files.length === 0) return ["Git shows no changed files"];
+    return [`${plural(files.length, "file")}:`, ...capped(files, APPROVAL_QUESTION_LIMITS.fileLines)];
+  }
+  const others =
+    facts.otherUncommittedFiles === 0
+      ? []
+      : [`${facts.otherUncommittedFiles} other uncommitted files stay out of this commit.`];
+  if (files.length === 0) return ["This change has no uncommitted files", ...others];
+  return [`${plural(files.length, "file")}:`, ...capped(files, APPROVAL_QUESTION_LIMITS.fileLines), ...others];
 }
 
 /**
@@ -440,7 +464,7 @@ export function gateQuestion(state: WorkflowState, gate: AskedGate, facts: GateF
   const details = {
     G1: [requirementLines(facts.requirementChanges).join("\n"), `Read it: ${facts.specPaths.join(", ")}`],
     G5: [resultLines(state).join("\n")],
-    G6: [fileLines(facts.changedFiles).join("\n")],
+    G6: [fileLines(facts).join("\n")],
   }[gate];
   const summary = facts.summary === undefined ? "The agent gave no summary." : redact(facts.summary).text;
   const fixedChars = [title, ...details].join(QUESTION_PART_SEPARATOR).length + QUESTION_PART_SEPARATOR.length;
@@ -456,7 +480,7 @@ const COMMIT_MESSAGE = "Commit message:\n";
 
 /** FR-MCP-057: what each answer is called, and what happens next, by question. The answer recorded is the key. */
 const ANSWER_LABELS: Readonly<
-  Record<AskedGate | "skip" | "resume" | "end", Readonly<Record<string, { label: string; description: string }>>>
+  Record<AskedGate | QuestionKind, Readonly<Record<string, { label: string; description: string }>>>
 > = {
   G1: {
     approve: { label: "Approve", description: "Start building it." },
@@ -487,6 +511,21 @@ const ANSWER_LABELS: Readonly<
   },
   end: {
     yes: { label: "End it and start the new one", description: "Its uncommitted files stay as they are." },
+    no: { label: "Keep it", description: "The new change isn't started." },
+  },
+  "end-files": {
+    commit: {
+      label: "Commit its files first",
+      description: "The agent commits that change's files; then the new change can start.",
+    },
+    task: {
+      label: "Save it as a task",
+      description: "A task records what's left and its files; the new change starts.",
+    },
+    yes: {
+      label: "End it, leave the files",
+      description: "Its files stay uncommitted and are reported until committed.",
+    },
     no: { label: "Keep it", description: "The new change isn't started." },
   },
 };
@@ -722,6 +761,11 @@ export function endStoppedChange(state: WorkflowState, now: string): Outcome {
   };
 }
 
+/** FR-MCP-067: the user saved the open change as a task to finish later. */
+export function endSavedAsTask(state: WorkflowState, taskId: number, now: string): WorkflowState {
+  return endChange(state, { isCommitted: false, reason: `Saved as task #${taskId} to finish later.` }, now);
+}
+
 /** FR-MCP-051: the user ended an open change to start another, with nothing committed. */
 export function endForNewChange(state: WorkflowState, now: string): WorkflowState {
   return endChange(state, { isCommitted: false, reason: "The user ended it to start another change." }, now);
@@ -779,13 +823,14 @@ export function summarizeState(state: WorkflowState) {
 }
 
 /** FR-MCP-059: the card's header for each question. */
-const CARD_HEADERS: Readonly<Record<AskedGate | "skip" | "resume" | "end", string>> = {
+const CARD_HEADERS: Readonly<Record<AskedGate | QuestionKind, string>> = {
   G1: "Spec",
   G5: "Approve",
   G6: "Commit",
   skip: "Skip step",
   resume: "Continue?",
   end: "Open change",
+  "end-files": "Open change",
 };
 
 /** FR-MCP-059: a question as a card for Claude Code's `AskUserQuestion`. */

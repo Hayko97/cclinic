@@ -8,7 +8,7 @@ import {
   MCP_SERVER_ENTRY,
   ASK_USER_QUESTION_TOOL,
   MCP_SERVER_NAME,
-  PREVIOUS_SESSION_LINK_HOOK,
+  PREVIOUS_SESSION_LINK_HOOKS,
   SESSION_LINK_COMMAND,
   SESSION_LINK_HOOK,
   WORKFLOW_DENY_RULE,
@@ -120,7 +120,7 @@ export function mergeClaudeSettings(existing: string | undefined): McpConfigMerg
   if (!Array.isArray(event)) return { status: "unreadable" };
   const given: readonly unknown[] = event;
   // FR-CLI-034: cclinic's hook goes, unless it was changed by hand. FR-MCP-060: so does luseen's earlier one.
-  const replaced = [canonical(LEGACY_SESSION_LINK_HOOK), canonical(PREVIOUS_SESSION_LINK_HOOK)];
+  const replaced = [canonical(LEGACY_SESSION_LINK_HOOK), ...PREVIOUS_SESSION_LINK_HOOKS.map(canonical)];
   const kept = given.filter((entry) => !replaced.includes(canonical(entry)));
   const legacyKept = kept.some((entry) => runsCommand(entry, LEGACY_SESSION_LINK_PATTERN));
   const own: unknown = kept.find(isSessionLinkEntry);

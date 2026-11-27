@@ -89,7 +89,10 @@ describe("installing over cclinic's files", () => {
     const settings = JSON.parse(read(root, ".claude/settings.json")) as { hooks: { PostToolUse: unknown[] } };
     expect(settings.hooks.PostToolUse).toEqual([
       OTHER_HOOK,
-      { matcher: "mcp__luseen__.*|AskUserQuestion", hooks: [{ type: "command", command: "npx luseen session-link" }] },
+      {
+        matcher: "mcp__luseen__.*|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
+        hooks: [{ type: "command", command: "npx luseen session-link" }],
+      },
     ]);
   });
 

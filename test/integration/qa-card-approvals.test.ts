@@ -24,7 +24,7 @@ import { makeTempFolder, writeProject } from "../support/helpers.js";
 
 const SPEC = "user-login";
 const CARD_HOOK = {
-  matcher: "mcp__luseen__.*|AskUserQuestion",
+  matcher: "mcp__luseen__.*|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
   hooks: [{ type: "command", command: "npx luseen session-link" }],
 };
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -206,13 +206,16 @@ describe("QA: card mode detection (FR-MCP-059, FR-MCP-060)", () => {
           else states[index] = state;
           return Promise.resolve();
         },
+        listEnded: () => Promise.resolve([]),
+        keepEnded: () => Promise.resolve(),
+        removeEnded: () => Promise.resolve(),
       },
       useTasks: (_, run) => run(undefined),
       roadmapText: () => "",
       askUser,
       currentBranch: () => Promise.resolve("main"),
       headCommit: () => Promise.resolve("a".repeat(40)),
-      readWorkSince: () => Promise.resolve({ laterCommit: null, uncommittedFiles: 0 }),
+      readWorkSince: () => Promise.resolve({ laterCommit: null, uncommittedFiles: [] }),
       changedFiles: () => Promise.resolve([]),
       runHoldingTask: () => Promise.resolve(undefined),
       readRun: () => Promise.resolve(undefined),

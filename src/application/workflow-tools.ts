@@ -2,6 +2,16 @@
 import { REVIEWS_FOLDER, SPEC_FILES, SPECS_FOLDER_NAME } from "../core/constants/paths.js";
 import { NOT_SET_UP_MESSAGE } from "../core/constants/plugin.js";
 import { RESOURCE_URIS } from "../core/constants/workflow.js";
+import {
+  endFilesQuestion,
+  isOwnWorkCommitted,
+  newlyTouchedFiles,
+  ownUncommittedFiles,
+  reportUncommitted,
+  sharedFileNotes,
+  taskForOpenChange,
+  withFiles,
+} from "../core/change-files.js";
 import { UsageError } from "../core/errors.js";
 import { specNameSchema, taskInputSchema, type Task, type TaskInput, type TaskStatus } from "../core/tasks.js";
 import {
@@ -18,6 +28,7 @@ import {
   describeChange,
   diffRequirements,
   endCommittedChange,
+  endSavedAsTask,
   isCardAnswerConfirmed,
   questionCard,
   endForNewChange,
@@ -99,10 +110,13 @@ export interface RunSummary {
   }[];
 }
 
-/** What Git shows since a change started: HEAD's short hash when it's a later commit, and the files not committed. */
+/**
+ * What Git shows since a change started: HEAD's short hash when it's a later commit, and the files not committed,
+ * relative to the project.
+ */
 export interface WorkSince {
   readonly laterCommit: string | null;
-  readonly uncommittedFiles: number;
+  readonly uncommittedFiles: readonly string[];
 }
 
 /** Everything the tools need from outside. */
@@ -111,6 +125,10 @@ export interface WorkflowPorts {
   readonly states: {
     list(): Promise<readonly WorkflowState[]>;
     save(state: WorkflowState): Promise<void>;
+    /** FR-MCP-066: ended changes kept while their files are uncommitted. */
+    listEnded(): Promise<readonly WorkflowState[]>;
+    keepEnded(key: string): Promise<void>;
+    removeEnded(state: WorkflowState): Promise<void>;
   };
   useTasks<T>(mode: "read" | "update" | "create", run: (tasks: TaskRecords | undefined) => T): T;
   roadmapText(): string;
@@ -125,6 +143,7 @@ export interface WorkflowPorts {
   headCommit(): Promise<string | null>;
   /** FR-MCP-050, FR-MCP-051: undefined when Git fails. */
   readWorkSince(baseCommit: string | null): Promise<WorkSince | undefined>;
+  /** Every file Git shows as changed, for a change saved before FR-MCP-064. */
   changedFiles(): Promise<readonly string[]>;
   runHoldingTask(taskId: number): Promise<string | undefined>;
   readRun(runId: string | undefined): Promise<RunSummary | undefined>;
@@ -150,10 +169,12 @@ const CARD_MESSAGE =
 const CARD_NOT_CONFIRMED =
   "The card's answer couldn't be confirmed in the Claude Code transcript, so nothing changed. Ask with the card again.";
 const NO_INPUT = advanceInputSchema.pick({});
+/** These settle the open change themselves, which records its files (FR-MCP-064). */
+const SETTLING_TOOLS: readonly string[] = ["workflow_status", "workflow_begin"];
 
 const WORKFLOW_STATUS_TOOL = "workflow_status";
 const WORKFLOW_STATUS_DESCRIPTION =
-  "Call first in every session. Returns the open change: its step, task, spec, QA runs and code reviews used, preview, decisions and skips.";
+  "Call first in every session. Returns the open change: its step, task, spec, QA runs and code reviews used, preview, decisions and skips; and the uncommitted files, by the change or task they belong to.";
 
 function ok(message: string, extra: Record<string, unknown> = {}): Reply {
   return { text: JSON.stringify({ status: "ok", message, ...extra }), isError: false };
@@ -173,34 +194,107 @@ export function createWorkflowTools(ports: WorkflowPorts): {
 } {
   const findOpen = async (): Promise<WorkflowState | undefined> => (await ports.states.list()).find(isOpenChange);
 
+  const keptChanges = async (): Promise<readonly WorkflowState[]> => [
+    ...(await ports.states.list()),
+    ...(await ports.states.listEnded()),
+  ];
+
+  /** FR-MCP-064 (b): adds to the open change the uncommitted files it made since it started. */
+  const trackFiles = async (state: WorkflowState, work: WorkSince): Promise<WorkflowState> => {
+    const others = await keptChanges();
+    const tracked = withFiles(state, newlyTouchedFiles(state, work.uncommittedFiles, others));
+    if (tracked !== state) await ports.states.save(tracked);
+    return tracked;
+  };
+
+  /** FR-MCP-064 (b) on any other tool call while a change is open. Git or save problems never fail the call. */
+  const trackOpenFiles = async (): Promise<void> => {
+    const state = await findOpen();
+    if (state === undefined) return;
+    const work = await ports.readWorkSince(state.baseCommit);
+    if (work !== undefined) await trackFiles(state, work);
+  };
+
   /**
    * FR-MCP-050: ends each open change whose work was committed outside the workflow, and returns the one still
-   * open, with how many files have uncommitted changes.
+   * open, with the files that have uncommitted changes.
    */
   const settleOpen = async (): Promise<
-    { readonly state: WorkflowState; readonly uncommittedFiles: number } | undefined
+    { readonly state: WorkflowState; readonly uncommittedFiles: readonly string[] } | undefined
   > => {
-    const state = await findOpen();
-    if (state === undefined) return undefined;
-    const work = await ports.readWorkSince(state.baseCommit);
-    const commit = state.baseCommit !== null && work?.uncommittedFiles === 0 ? work.laterCommit : null;
-    if (commit === null) return { state, uncommittedFiles: work?.uncommittedFiles ?? 0 };
-    await ports.states.save(endCommittedChange(state, commit, ports.now()));
+    const found = await findOpen();
+    if (found === undefined) return undefined;
+    const work = await ports.readWorkSince(found.baseCommit);
+    if (work === undefined) return { state: found, uncommittedFiles: [] };
+    // Checked on the files recorded so far, so a file made after the commit doesn't keep the change open.
+    const commit =
+      found.baseCommit !== null && isOwnWorkCommitted(found, work.uncommittedFiles) ? work.laterCommit : null;
+    if (commit === null) return { state: await trackFiles(found, work), uncommittedFiles: work.uncommittedFiles };
+    await ports.states.save(endCommittedChange(found, commit, ports.now()));
     return settleOpen();
   };
 
-  /** FR-MCP-051: asks the user whether to end the open change. True when it ended. */
-  const endForBegin = async (open: { readonly state: WorkflowState; readonly uncommittedFiles: number }) => {
+  /** FR-MCP-065, FR-MCP-066: the uncommitted work by change, after dropping kept changes with nothing left. */
+  const uncommittedWork = async () => {
+    const work = await ports.readWorkSince(null);
+    if (work === undefined) return null;
+    const ended = await ports.states.listEnded();
+    const finished = ended.filter((state) => ownUncommittedFiles(state, work.uncommittedFiles).length === 0);
+    for (const state of finished) await ports.states.removeEnded(state);
+    const kept = [...(await ports.states.list()), ...ended.filter((state) => !finished.includes(state))];
+    return reportUncommitted(kept, work.uncommittedFiles, (taskId) =>
+      ports.useTasks("read", (tasks) => tasks?.getTask(taskId)?.title),
+    );
+  };
+
+  /** FR-MCP-051, FR-MCP-067: asks the user what to do with the open change. True when it ended. */
+  const endForBegin = async (open: { readonly state: WorkflowState; readonly uncommittedFiles: readonly string[] }) => {
     const { state } = open;
     if (ports.approverMode !== "user") return refused(stillOpenRefusal(state));
+    const ownFiles = ownUncommittedFiles(state, open.uncommittedFiles);
+    if (ownFiles.length > 0) return endWithFiles(state, ownFiles);
     const isAgreed = await confirm(
       state,
       { kind: "end", gate: null, step: null, reason: null },
-      endQuestion(state, open.uncommittedFiles),
+      endQuestion(state, open.uncommittedFiles.length),
     );
     if (typeof isAgreed !== "boolean" && !isAgreed.isError) return isAgreed;
     if (isAgreed !== true) return refused(stillOpenRefusal(state));
     await ports.states.save(endForNewChange(state, ports.now()));
+    return true;
+  };
+
+  /** FR-MCP-067: commit the open change's own files first, save it as a task, leave them, or keep it. */
+  const endWithFiles = async (state: WorkflowState, ownFiles: readonly string[]): Promise<true | Reply> => {
+    const answered = await choose(
+      state,
+      { kind: "end-files", gate: null, step: null, reason: null },
+      endFilesQuestion(state, ownFiles),
+    );
+    if (typeof answered !== "string") return answered;
+    if (answered === "yes") {
+      await ports.states.save(endForNewChange(state, ports.now()));
+      return true;
+    }
+    if (answered === "commit")
+      return refused(
+        `Commit change ${state.key}'s files first, with its requirement IDs, staging only these by path: ${ownFiles.join(", ")}. Then call workflow_begin again.`,
+      );
+    if (answered !== "task") return refused(stillOpenRefusal(state));
+    let task: Task | string;
+    try {
+      task = changeTask(() =>
+        ports.useTasks("create", (tasks) => {
+          if (tasks === undefined) throw new UsageError("The task database couldn't be opened.");
+          return tasks.addTask(taskForOpenChange(state, ownFiles));
+        }),
+      );
+    } catch (error) {
+      // Any failure to open or write the database leaves the change as it was (QA run 1, DEF-1).
+      task = error instanceof Error ? error.message : String(error);
+    }
+    if (typeof task === "string") return refused(`The task couldn't be saved, so nothing changed: ${task}`);
+    await ports.states.save(endSavedAsTask(state, task.id, ports.now()));
     return true;
   };
 
@@ -285,21 +379,31 @@ export function createWorkflowTools(ports: WorkflowPorts): {
 
   const isReply = (value: object): value is Reply => "isError" in value;
 
+  /** Asks a question with fixed answers, and clears it once answered. The answer, or the reply to give. */
+  const choose = async (
+    state: WorkflowState,
+    pending: Omit<PendingQuestion, "question" | "answers" | "answer" | "notes">,
+    asked: Question,
+  ): Promise<string | Reply> => {
+    const answered = await askUser(state, pending, asked);
+    if (isReply(answered)) return answered;
+    const waiting = state.pending;
+    if (waiting?.kind === pending.kind && waiting.step === pending.step && waiting.gate === pending.gate)
+      await ports.states.save({ ...state, pending: null });
+    return answered.answer;
+  };
+
   const confirm = async (
     state: WorkflowState,
     pending: Omit<PendingQuestion, "question" | "answers" | "answer" | "notes">,
     question: string,
   ): Promise<boolean | Reply> => {
-    const answered = await askUser(state, pending, {
+    const answered = await choose(state, pending, {
       question,
       answers: CONFIRM_ANSWERS,
       choices: answerChoices(pending, CONFIRM_ANSWERS),
     });
-    if (isReply(answered)) return answered;
-    const waiting = state.pending;
-    if (waiting?.kind === pending.kind && waiting.step === pending.step && waiting.gate === pending.gate)
-      await ports.states.save({ ...state, pending: null });
-    return answered.answer === "yes";
+    return typeof answered === "string" ? answered === "yes" : answered;
   };
 
   const missingSpecFiles = async (spec: string): Promise<readonly string[]> => {
@@ -317,8 +421,21 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     return diffRequirements(before ?? undefined, await ports.readDocument(specFile));
   };
 
+  /** FR-MCP-056: the change's own uncommitted files, or every changed file for a change saved before FR-MCP-064. */
+  const commitFiles = async (
+    state: WorkflowState,
+  ): Promise<Pick<GateFacts, "changedFiles" | "isOwnFiles" | "otherUncommittedFiles">> => {
+    const work = state.filesAtStart === null ? undefined : await ports.readWorkSince(state.baseCommit);
+    if (work === undefined)
+      return { changedFiles: await ports.changedFiles(), isOwnFiles: false, otherUncommittedFiles: 0 };
+    const own = ownUncommittedFiles(state, work.uncommittedFiles);
+    return { changedFiles: own, isOwnFiles: true, otherUncommittedFiles: work.uncommittedFiles.length - own.length };
+  };
+
   const gateFacts = async (state: WorkflowState, gate: AskedGate, summary: string | undefined): Promise<GateFacts> => {
     const specFolder = `${ports.documentsFolder}/${SPECS_FOLDER_NAME}/${state.spec}`;
+    const files =
+      gate === "G6" ? await commitFiles(state) : { changedFiles: [], isOwnFiles: false, otherUncommittedFiles: 0 };
     return {
       summary,
       requirementChanges: gate === "G1" ? await requirementChanges(state) : [],
@@ -326,8 +443,18 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         ...Object.values(SPEC_FILES).map((file) => `${specFolder}/${file}`),
         ...(state.isReviewDocWritten ? [`${REVIEWS_FOLDER}/${state.spec}/review.md`] : []),
       ],
-      changedFiles: gate === "G6" ? await ports.changedFiles() : [],
+      ...files,
     };
+  };
+
+  /** FR-MCP-068: the files to commit after a yes at G6, and those another kept change touched too. */
+  const commitReply = async (
+    state: WorkflowState,
+  ): Promise<{ readonly files?: readonly string[]; readonly sharedFiles?: readonly string[] }> => {
+    const files = await commitFiles(state);
+    if (!files.isOwnFiles) return {};
+    const notes = sharedFileNotes(state, files.changedFiles, await keptChanges());
+    return { files: files.changedFiles, sharedFiles: notes };
   };
 
   const advance = (to: WorkflowState["step"], summary: string | undefined) =>
@@ -347,7 +474,12 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         notes: answered.notes,
         now: ports.now(),
       });
-      const reply = await save(outcome, { answer: answered.answer });
+      const commit = gate === "G6" && answered.answer === "yes" ? await commitReply(state) : {};
+      const staged =
+        commit.files === undefined || !("state" in outcome)
+          ? outcome
+          : { ...outcome, message: `${outcome.message} Stage only these files, by path: ${commit.files.join(", ")}.` };
+      const reply = await save(staged, { answer: answered.answer, ...commit });
       // A task is done only once its change is approved, and the approval is saved first (FR-MCP-013, FR-MCP-024).
       if (reply.isError || gate !== "G5" || answered.answer !== "approve" || state.taskId === null) return reply;
       const taskId = state.taskId;
@@ -368,8 +500,25 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       inputSchema: NO_INPUT,
       run: async () => {
         const state = (await settleOpen())?.state;
-        if (state === undefined) return ok("No change is open. Start one with workflow_begin.", { change: null });
-        return ok(`The open change is ${describeChange(state)}.`, { change: summarizeState(state) });
+        const uncommitted = await uncommittedWork();
+        const report =
+          uncommitted === null || uncommitted.lines.length === 0
+            ? ""
+            : `\nUncommitted work:\n${uncommitted.lines.join("\n")}`;
+        const extra = {
+          uncommitted:
+            uncommitted === null
+              ? null
+              : {
+                  changes: uncommitted.changes,
+                  unattributed: uncommitted.unattributed,
+                  unattributedCount: uncommitted.unattributedCount,
+                  total: uncommitted.total,
+                },
+        };
+        if (state === undefined)
+          return ok(`No change is open. Start one with workflow_begin.${report}`, { change: null, ...extra });
+        return ok(`The open change is ${describeChange(state)}.${report}`, { change: summarizeState(state), ...extra });
       },
     },
     {
@@ -390,11 +539,13 @@ export function createWorkflowTools(ports: WorkflowPorts): {
           if (ended !== true) return ended;
         }
         const key = stateKey(parsed.taskId ?? null, (await ports.currentBranch()) ?? NO_BRANCH);
+        await ports.states.keepEnded(key);
         const state = beginChange(parsed, {
           key,
           approverMode: ports.approverMode,
           now: ports.now(),
           baseCommit: await ports.headCommit(),
+          filesAtStart: (await ports.readWorkSince(null))?.uncommittedFiles ?? null,
         });
         await ports.states.save(state);
         return ok(`Started ${describeChange(state)}.`, { change: summarizeState(state) });
@@ -623,7 +774,19 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     },
   ];
 
-  return { tools: toolList, resources };
+  const tools = toolList.map((tool) =>
+    SETTLING_TOOLS.includes(tool.name)
+      ? tool
+      : {
+          ...tool,
+          run: async (input: unknown) => {
+            // Recording files is a side job, so it never stops the tool the agent called.
+            await trackOpenFiles().catch(() => undefined);
+            return tool.run(input);
+          },
+        },
+  );
+  return { tools, resources };
 }
 
 function requireTasks(tasks: TaskRecords | undefined, id: number): TaskRecords {

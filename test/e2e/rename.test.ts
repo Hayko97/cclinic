@@ -85,7 +85,7 @@ describe("the Luseen name", () => {
     };
     expect(mcp.mcpServers).toEqual({ luseen: { command: "npx", args: ["luseen", "mcp"] } });
     expect(readFileSync(path.join(root, ".claude/settings.json"), "utf8")).toContain(
-      '"mcp__luseen__.*|AskUserQuestion"',
+      '"mcp__luseen__.*|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit"',
     );
   });
 

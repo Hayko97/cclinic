@@ -25,11 +25,13 @@ import {
   ASK_USER_QUESTION_TOOL,
   CLAUDE_MCP_CLIENT_NAME,
   CLAUDE_SETTINGS_FILE,
+  FILE_EDIT_TOOLS,
   MCP_SERVER_NAME,
   SESSION_LINK_LOCK_WAIT_MS,
   SESSION_LINK_TIMEOUT_MS,
 } from "../core/constants/workflow.js";
 import { hasCardHook } from "../core/mcp-config.js";
+import { editedFileInputSchema, isTrackableFile, withFiles } from "../core/change-files.js";
 import { readTranscriptLines } from "../adapters/transcripts/transcript-reader.js";
 import { ENVIRONMENT_FILE_PATH, ENVIRONMENT_MISSING_FOR_PREVIEW } from "../core/environment.js";
 import { UsageError } from "../core/errors.js";
@@ -318,6 +320,10 @@ async function linkFromHook(stdin: Readable, environment: NodeJS.ProcessEnv, sig
     await recordFromCard(project, input.data, signal);
     return;
   }
+  if (input.data.tool_name !== undefined && FILE_EDIT_TOOLS.includes(input.data.tool_name)) {
+    await recordEditedFile(project, input.data, signal);
+    return;
+  }
   if (isPlanToolCall(input.data.tool_name)) {
     const planId = planIdOfToolCall(input.data.tool_name, input.data.tool_response);
     if (planId === undefined) return;
@@ -331,6 +337,22 @@ async function linkFromHook(stdin: Readable, environment: NodeJS.ProcessEnv, sig
   const store = openWorkflowStore(project);
   const session = { sessionId: input.data.session_id, transcriptPath: input.data.transcript_path };
   await store.updateOpen((open) => linkSession(open, session, new Date().toISOString()), signal);
+}
+
+/** FR-MCP-064 (a): adds a file a session linked to the open change edited, when it's inside the project. */
+async function recordEditedFile(
+  project: string,
+  hook: { readonly session_id: string; readonly tool_input?: unknown },
+  signal: AbortSignal,
+): Promise<void> {
+  const edited = editedFileInputSchema.safeParse(hook.tool_input);
+  if (!edited.success) return;
+  const file = path.relative(project, path.resolve(project, edited.data)).split(path.sep).join(path.posix.sep);
+  if (!isTrackableFile(file)) return;
+  await openWorkflowStore(project).updateOpen(
+    (open) => (open.sessions.some((session) => session.sessionId === hook.session_id) ? withFiles(open, [file]) : open),
+    signal,
+  );
 }
 
 /** FR-MCP-061: records the user's pick on the open change's waiting card question, if the card asked it. */

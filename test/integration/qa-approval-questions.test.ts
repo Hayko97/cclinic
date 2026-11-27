@@ -154,7 +154,14 @@ describe("QA: question length", () => {
     { changeType: "feature", spec: SPEC },
     { key: stateKey(null, "main"), approverMode: "user", now: "2026-11-26T00:00:00.000Z" },
   );
-  const facts = { summary: "s".repeat(1_500), requirementChanges: [], specPaths: [], changedFiles: [] as string[] };
+  const facts = {
+    summary: "s".repeat(1_500),
+    requirementChanges: [],
+    specPaths: [],
+    changedFiles: [] as string[],
+    isOwnFiles: false,
+    otherUncommittedFiles: 0,
+  };
 
   it("very long changed file paths keep the commit question within 4,000 characters, the summary cut first", () => {
     const changedFiles = Array.from({ length: 20 }, (_, index) => `${String(index)}/${"p".repeat(400)}`);
