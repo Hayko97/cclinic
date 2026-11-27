@@ -15,6 +15,7 @@ import {
   HTTP_STATUS,
   SESSION_ID_PATTERN,
   TRANSCRIPT_MAX_TEXT_CHARS,
+  GIT_BRANCH_MAX_CHARS,
 } from "./constants/gui.js";
 import {
   ANSWER_MAX_CHARS,
@@ -23,7 +24,10 @@ import {
   PLAN_ID_PATTERN,
   PLAN_ID_SOURCE,
   PLAN_LIMITS,
+  AUTO_FOLDER,
+  REVIEW_WORKTREE_NAME,
   RUN_ID_SOURCE,
+  RUN_WORKTREES_FOLDER,
 } from "./constants/agents.js";
 import { LIMITS } from "./constants/limits.js";
 import { PROVIDER_CHOICES } from "./constants/llm.js";
@@ -183,6 +187,7 @@ export type Route =
   | { readonly name: "run-files"; readonly id: string }
   | { readonly name: "run-answer"; readonly runId: string; readonly taskId: number }
   | { readonly name: "stop-run" }
+  | { readonly name: "run-preview" | "run-preview-setup" | "run-merge"; readonly runId: string }
   | { readonly name: "commit-project" }
   | { readonly name: "plan" }
   | { readonly name: "plan-events" }
@@ -266,6 +271,22 @@ const ROUTES: readonly {
       return { name: "run-answer", runId, taskId: Number(taskId) };
     },
   },
+  // FR-GUI-097 to FR-GUI-099: a finished run's preview, its environment's setup, and its merge.
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/runs/(${RUN_ID_SOURCE})/preview$`),
+    route: (runId) => ({ name: "run-preview", runId }),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/runs/(${RUN_ID_SOURCE})/preview-setup$`),
+    route: (runId) => ({ name: "run-preview-setup", runId }),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/runs/(${RUN_ID_SOURCE})/merge$`),
+    route: (runId) => ({ name: "run-merge", runId }),
+  },
   // FR-GUI-023 to FR-GUI-026: the one planning session.
   { method: "GET", pattern: /^\/api\/plan$/, route: () => ({ name: "plan" }) },
   { method: "GET", pattern: /^\/api\/plan\/events$/, route: () => ({ name: "plan-events" }) },
@@ -325,6 +346,9 @@ export function matchRoute(method: string, path: string): Route | undefined {
 const patternSchema = z.string().min(1).max(GUI_MAX_PATTERN_LENGTH);
 
 /** FR-GUI-092: an answer to a task's question in an automated run, within the run's own limit. */
+/** FR-GUI-099: the branch the user confirmed merging into. It's only compared with the checked-out branch. */
+export const runMergeRequestSchema = z.strictObject({ into: z.string().min(1).max(GIT_BRANCH_MAX_CHARS) });
+
 export const runAnswerRequestSchema = z.strictObject({
   answer: z
     .string()
@@ -524,6 +548,14 @@ function environmentArgs(options: z.output<typeof environmentOptionsSchema>): st
   ];
 }
 
+/**
+ * FR-GUI-098: a project's folder in a run's review worktree: the worktree, then the project's own subfolder of its
+ * repository, if any, with no `.` or `..` step.
+ */
+const REVIEW_FOLDER_PATTERN = new RegExp(
+  `^${AUTO_FOLDER.replaceAll(".", "\\.")}/${RUN_ID_SOURCE}/${RUN_WORKTREES_FOLDER}/${REVIEW_WORKTREE_NAME}(?:/(?!\\.\\.?(?:/|$))[^/\\0]+)*$`,
+);
+
 /** The commands the GUI can run. Text from the browser is only ever an option's value (FR-GUI-013). */
 export const jobRequestSchema = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("doctor") }),
@@ -561,6 +593,8 @@ export const jobRequestSchema = z.discriminatedUnion("command", [
     model: modelValueSchema,
     effort: effortValueSchema,
   }),
+  // FR-GUI-098: the environment set up on a finished run's code, started only by its Set up preview.
+  z.strictObject({ command: z.literal("review-environment"), folder: z.string().regex(REVIEW_FOLDER_PATTERN) }),
   z.strictObject({
     command: z.enum(["tasks-start", "tasks-done", "tasks-remove", "milestone-remove", "roadmap-remove"]),
     id: idSchema,
@@ -622,6 +656,8 @@ export function jobArgs(request: JobRequest): string[] {
       return ["model", `--model=${request.model}`, `--effort=${request.effort}`, "--json"];
     case "environment":
       return ["environment", "--yes", ...environmentArgs(request.options), "--json"];
+    case "review-environment":
+      return ["environment", request.folder, "--yes", "--json"];
     case "generate":
       return ["--json", "--yes", ...generateArgs(request.options)];
     case "generate-preview":
@@ -672,9 +708,14 @@ const CONFLICTING: ReadonlySet<JobKind> = new Set<JobKind>([
   "environment",
   "project-specs",
   "project-design",
+  "review-environment",
 ]);
-/** FR-GUI-088: jobs only a new project's planning session starts, never a request from the page. */
-export const SESSION_JOBS: ReadonlySet<JobKind> = new Set<JobKind>(["project-specs", "project-design"]);
+/** FR-GUI-088, FR-GUI-098: jobs only the GUI itself starts, never a request from the page. */
+export const SESSION_JOBS: ReadonlySet<JobKind> = new Set<JobKind>([
+  "project-specs",
+  "project-design",
+  "review-environment",
+]);
 
 /** The running job that stops this one from starting, if any (FR-GUI-035). Only one auto run goes at a time. */
 export function blockingJob<T extends { readonly kind: JobKind }>(kind: JobKind, running: readonly T[]): T | undefined {

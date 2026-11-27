@@ -9,6 +9,7 @@ import {
   LAYOUT_MAX_COORDINATE,
   LAYOUT_MAX_ITEMS,
   LAYOUT_VERSION,
+  REVIEW_MAX_FILES,
   SESSION_ACTIVITY_MS,
   SESSION_STALL_MS,
   TOOL_INPUT_SHORT_CHARS,
@@ -37,6 +38,18 @@ export interface CanvasSources {
   readonly problems: readonly string[];
   /** FR-GUI-057: what the transcripts of live sessions show, by session ID. */
   readonly activity?: ReadonlyMap<string, SessionActivity>;
+  /** FR-GUI-095: what merging each roadmap's review run would bring, by run ID. */
+  readonly reviews?: ReadonlyMap<string, RunReviewSource>;
+}
+
+/** FR-GUI-095: a run branch measured against the user's current branch. */
+export interface RunReviewSource {
+  /** The current branch, or null when `HEAD` is detached. */
+  readonly currentBranch: string | null;
+  /** Commits on the run branch that `HEAD` doesn't have. */
+  readonly commits: number;
+  /** Files merging would change. */
+  readonly files: readonly string[];
 }
 
 export interface ToolCall {
@@ -163,6 +176,10 @@ export interface RoadmapView {
   readonly run: LiveRunView | null;
   /** FR-GUI-032: its finished runs, newest first. */
   readonly pastRuns: readonly PastRunView[];
+  /** FR-GUI-094: the branch of its live run, else of its review run. */
+  readonly branch: string | null;
+  /** FR-GUI-095: its newest ended run, to review and merge, or null when there's none. */
+  readonly review: ReviewView | null;
   /**
    * FR-GUI-084: the settings to continue with, when its newest run was stopped or reached a plan limit and it still
    * has tasks to do; otherwise null.
@@ -211,6 +228,49 @@ export interface PastRunView {
   readonly outcome: string | null;
   /** FR-AUTO-025: when the plan limit that stopped it resets, if Claude Code said. */
   readonly limitResetsAt: string | null;
+  /** FR-GUI-096: its tasks done and blocked, for the notice when it ends. */
+  readonly tasksDone: number;
+  readonly tasksBlocked: number;
+}
+
+export interface ReviewView {
+  readonly runId: string;
+  readonly outcome: string | null;
+  /** The run's own tasks done of its tasks (QA run 1, DEF-4). */
+  readonly tasksDone: number;
+  readonly tasksTotal: number;
+  readonly runBranch: string;
+  readonly currentBranch: string | null;
+  readonly commits: number;
+  readonly fileCount: number;
+  /** The first REVIEW_MAX_FILES of the files merging would change. */
+  readonly files: readonly string[];
+  /** The run branch has nothing `HEAD` doesn't have. */
+  readonly isMerged: boolean;
+}
+
+/**
+ * FR-GUI-095: the runs that may be a roadmap's review run, newest first: its ended runs, or none while one of its
+ * runs is live. The first whose branch still exists is the review run.
+ */
+export function reviewCandidates(runs: readonly RunSource[], roadmapId: number): RunSource[] {
+  const own = runs.filter((run) => run.state.roadmapId === roadmapId);
+  return own.some((run) => run.isLive) ? [] : own;
+}
+
+function reviewView(run: RunSource, source: RunReviewSource): ReviewView {
+  return {
+    runId: run.state.runId,
+    outcome: run.state.outcome,
+    tasksDone: run.state.tasks.filter((task) => task.status === "done").length,
+    tasksTotal: run.state.tasks.length,
+    runBranch: run.state.runBranch,
+    currentBranch: source.currentBranch,
+    commits: source.commits,
+    fileCount: source.files.length,
+    files: source.files.slice(0, REVIEW_MAX_FILES),
+    isMerged: source.commits === 0,
+  };
 }
 
 /** Statuses of a run that a user may continue with a new run (FR-GUI-084). */
@@ -502,6 +562,9 @@ export function buildCanvas(sources: CanvasSources, now: Date): CanvasView {
     // Listed newest first already (FR-GUI-032).
     const past = sources.runs.filter((run) => !run.isLive && run.state.roadmapId === roadmap.id);
     const newest = sources.runs.find((run) => run.state.roadmapId === roadmap.id);
+    const reviewRun = reviewCandidates(sources.runs, roadmap.id).find((run) => sources.reviews?.has(run.state.runId));
+    const reviewSource = reviewRun === undefined ? undefined : sources.reviews?.get(reviewRun.state.runId);
+    const review = reviewRun === undefined || reviewSource === undefined ? null : reviewView(reviewRun, reviewSource);
     return {
       id: roadmap.id,
       title: shown(roadmap.title),
@@ -519,7 +582,11 @@ export function buildCanvas(sources: CanvasSources, now: Date): CanvasView {
         finishedAt: state.finishedAt,
         outcome: state.outcome,
         limitResetsAt: state.limitResetsAt ?? null,
+        tasksDone: state.tasks.filter((task) => task.status === "done").length,
+        tasksBlocked: state.tasks.filter((task) => task.status === "blocked").length,
       })),
+      branch: isRunning ? liveRun.state.runBranch : (review?.runBranch ?? null),
+      review,
       continueWith:
         !isRunning &&
         newest !== undefined &&
@@ -740,11 +807,12 @@ export type NextStep =
   | { readonly kind: "generate" }
   | { readonly kind: "plan" }
   | { readonly kind: "run"; readonly roadmapId: number }
-  | { readonly kind: "open-run"; readonly roadmapId: number; readonly runId: string };
+  | { readonly kind: "open-run"; readonly roadmapId: number; readonly runId: string }
+  | { readonly kind: "review"; readonly roadmapId: number; readonly runId: string };
 
 /**
- * FR-GUI-053: the one step to suggest, checked in this order: not generated, no roadmap, a roadmap with open
- * tasks and no run, then a run going. Nothing when none applies.
+ * FR-GUI-053: the one step to suggest, checked in this order: not generated, no roadmap, a finished run to review
+ * (FR-GUI-096), a roadmap with open tasks and no run, then a run going. Nothing when none applies.
  */
 export function nextStep(
   view: CanvasView,
@@ -755,6 +823,10 @@ export function nextStep(
   if (!hasDocuments) return project.isEmpty ? { kind: "new-project" } : { kind: "generate" };
   if (project.firstTaskId !== null) return { kind: "first-task", taskId: project.firstTaskId };
   if (view.roadmaps.length === 0) return { kind: "plan" };
+  // FR-GUI-096: a finished run waits to be reviewed and merged before anything else is suggested.
+  const toReview = view.roadmaps.find((roadmap) => roadmap.review !== null && !roadmap.review.isMerged);
+  if (toReview?.review !== undefined && toReview.review !== null)
+    return { kind: "review", roadmapId: toReview.id, runId: toReview.review.runId };
   const statusOf = new Map(view.tasks.map((task) => [task.id, task.status]));
   const toRun = view.roadmaps.find(
     (roadmap) =>

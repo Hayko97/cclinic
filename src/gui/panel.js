@@ -27,6 +27,7 @@ import { followView, viewTools } from "./follow.js";
 import { resetText } from "./limits.js";
 import { openPlan } from "./plan.js";
 import { recordView, urls } from "./router.js";
+import { branchLine, onReviewChange, reviewSection } from "./review.js";
 
 const ENTRY_LABELS = { user: "User", assistant: "Assistant", "tool-call": "Tool call", "tool-result": "Tool result" };
 const ENTRY_FILTERS = {
@@ -145,7 +146,13 @@ export function openPanel(target, sessionId) {
   panel().hidden = false;
   document.body.classList.add("has-panel");
   render();
-  document.getElementById("panel-close").focus({ preventScroll: true });
+  // FR-GUI-096: Review opens the roadmap at its Review section.
+  const review = target.focus === "review" ? document.getElementById("review") : null;
+  if (review === null) document.getElementById("panel-close").focus({ preventScroll: true });
+  else {
+    review.scrollIntoView({ block: "start" });
+    review.focus({ preventScroll: true });
+  }
 }
 
 /** Called with each new canvas, so the open panel shows the task as it is now (FR-GUI-075). */
@@ -1061,6 +1068,8 @@ function renderRoadmap(roadmap) {
         { className: "details" },
         row("Status", roadmap.status),
         row("Done", `${roadmap.done} / ${roadmap.total} tasks`),
+        // FR-GUI-094: the branch the run's work is on.
+        roadmap.branch === null ? null : row("Run branch", branchLine(roadmap.branch)),
       ),
       element(
         "div",
@@ -1078,6 +1087,10 @@ function renderRoadmap(roadmap) {
           "Extend with the PM",
         ),
       ),
+      reviewSection(roadmap, (runId) => {
+        if (state.pastRun?.runId !== runId) void showPastRun(runId);
+        document.querySelector(`[data-past-run="${CSS.escape(runId)}"]`)?.scrollIntoView({ block: "start" });
+      }),
       liveRun(roadmap),
       milestones(roadmap),
       pastRuns(roadmap),
@@ -1125,6 +1138,9 @@ function renderTask(task) {
 }
 
 export function startPanel() {
+  onReviewChange(() => {
+    if (state.open?.kind === "roadmap") render();
+  });
   document.getElementById("panel-close").addEventListener("click", closePanel);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !panel().hidden && document.querySelector("dialog[open]") === null) closePanel();

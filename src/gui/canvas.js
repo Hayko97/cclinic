@@ -14,6 +14,7 @@ import {
   timer,
 } from "./api.js";
 import { runButtons } from "./auto.js";
+import { branchLine, isReadyToReview } from "./review.js";
 
 const ZOOM = { min: 0.25, max: 2, step: 1.2, wheelStep: 1.1 };
 /** A pointer must move this far before a press becomes a drag, so a click still selects. */
@@ -329,7 +330,22 @@ function frameHeader(frame) {
       badge(ROADMAP_STATUS_LABELS[roadmap.status] ?? roadmap.status, `status status-${roadmap.status}`),
       roadmap.mode === null ? null : badge(`${MODE_LABELS[roadmap.mode]} · ${roadmap.runId}`, "mode mode-ai"),
       element("span", { className: "progress" }, `${roadmap.done} / ${roadmap.total} done`),
+      // FR-GUI-095: a finished run waiting to be reviewed and merged.
+      isReadyToReview(roadmap)
+        ? element(
+            "button",
+            {
+              type: "button",
+              className: "small primary review-badge",
+              "data-action": "review",
+              "aria-label": `Ready to review: the run of ${roadmap.title}`,
+            },
+            "Ready to review",
+          )
+        : null,
       runProgress(roadmap),
+      // FR-GUI-094: the branch the run's work is on.
+      roadmap.branch === null ? null : branchLine(roadmap.branch),
     ),
     roadmap.goal === null ? null : element("p", { className: "frame-goal", title: roadmap.goal }, roadmap.goal),
   );
@@ -928,6 +944,10 @@ async function frameAction(button) {
   }
   if (action === "plan-task") {
     listeners.plan({ kind: "task", roadmapId: frame.roadmap.id });
+    return;
+  }
+  if (action === "review") {
+    listeners.open({ kind: "roadmap", id: frame.roadmap.id, focus: "review" });
     return;
   }
   if (action === "open-roadmap") {

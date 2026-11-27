@@ -250,3 +250,19 @@ describe("jobs", () => {
     expect(matchRoute("POST", "/api/runs/../tasks/1/answer")).toBeUndefined();
   });
 });
+
+describe("TC-GUI-173: the review-environment job's folder", () => {
+  const review = ".luseen/auto/20261125-100000/worktrees/review";
+  it.each([
+    [`${review}/app`, true],
+    [`${review}/../x`, false],
+    [`${review}/.`, false],
+    [`x/${review}`, false],
+    [".luseen/auto/not-a-run/worktrees/review", false],
+    ["xluseen/auto/20261125-100000/worktrees/review", false],
+  ])("%s accepted: %s", (folder, isAccepted) => {
+    const parsed = jobRequestSchema.safeParse({ command: "review-environment", folder });
+    expect(parsed.success).toBe(isAccepted);
+    if (parsed.success) expect(jobArgs(parsed.data)).toEqual(["environment", folder, "--yes", "--json"]);
+  });
+});

@@ -152,6 +152,12 @@ function bannerOf(step, canvas) {
       text: "There's no roadmap yet. Plan one with the PM agent.",
       button: { label: "Plan a roadmap", run: () => void state.openPlan({ kind: "new-roadmap" }) },
     };
+  // FR-GUI-096: listed until the run's branch is merged.
+  if (step.kind === "review")
+    return {
+      text: `The run ${step.runId} of roadmap "${roadmap?.title ?? step.roadmapId}" is ready to review and merge.`,
+      button: { label: "Review", run: () => state.open({ kind: "roadmap", id: step.roadmapId, focus: "review" }) },
+    };
   if (step.kind === "run" && roadmap !== undefined)
     return {
       text: `Roadmap "${roadmap.title}" has open tasks and no run.`,

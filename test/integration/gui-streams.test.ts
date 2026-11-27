@@ -119,6 +119,11 @@ describe("GUI event streams", () => {
       planner: NO_PLANNER,
       readRunFiles: () => Promise.resolve(undefined),
       saveRunAnswer: () => Promise.resolve(),
+      review: {
+        preview: () => Promise.reject(new Error("unused")),
+        checkOut: () => Promise.resolve(""),
+        merge: () => Promise.reject(new Error("unused")),
+      },
       readAsset: () => Promise.resolve(""),
     });
     server = await startGuiServer({ host: "127.0.0.1", port: 0, isPortFixed: false, handle });

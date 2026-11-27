@@ -3202,3 +3202,80 @@ p.plan-activity > span:last-child {
   box-shadow: none;
   background: var(--surface-2);
 }
+
+/* FR-GUI-094: a run's branch, with its Copy button. */
+.run-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.run-branch code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.run-branch .link {
+  flex: none;
+  /* WCAG 2.5.8: a target of at least 24 by 24 pixels. */
+  min-width: 24px;
+  min-height: 24px;
+  height: auto;
+  padding: 0 var(--space-xs);
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+  text-decoration: underline;
+}
+
+.frame-meta .review-badge {
+  flex: none;
+}
+
+/* FR-GUI-095: the roadmap's finished run to review, preview and merge. */
+.review {
+  display: grid;
+  gap: var(--space-l);
+  padding: var(--space-l);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.review.is-merged {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.review h3 {
+  margin: 0;
+}
+
+.review-files ul {
+  max-height: 240px;
+  overflow: auto;
+  margin-top: var(--space-s);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+/* FR-GUI-097, FR-GUI-098: what Preview said: its links, or why it didn't start. */
+.review-result {
+  display: grid;
+  gap: var(--space-s);
+}
+
+.review-result pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-s);
+}
+
+.review-result.is-failed pre {
+  color: var(--danger);
+}

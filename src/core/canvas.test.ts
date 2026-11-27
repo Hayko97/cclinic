@@ -7,8 +7,10 @@ import {
   nextStep,
   parseTranscriptLine,
   resolveLayout,
+  reviewCandidates,
   tidyFrame,
   type CanvasSources,
+  type RunReviewSource,
 } from "./canvas.js";
 import { LAYOUT } from "./constants/gui.js";
 import type { Roadmap, Task } from "./tasks.js";
@@ -543,5 +545,83 @@ describe("a run that keeps going (FR-GUI-093)", () => {
       ).tasks[0]?.run?.pmAnswer;
     expect(viewOf([pm])).toEqual({ question: "Which account?", answer: "Use a mock" });
     expect(viewOf([pm, { question: "Which account?", answer: "Mine", afterAttempt: 9 }])).toBeNull();
+  });
+});
+
+describe("FR-GUI-094, FR-GUI-095: a roadmap's finished run to review", () => {
+  const ended = (runId: string, roadmapId = 1) => {
+    const source = run(roadmapId, [1], [], false);
+    return {
+      ...source,
+      state: {
+        ...source.state,
+        runId,
+        runBranch: `luseen/auto/${runId}/run`,
+        finishedAt: minutesAgo(5),
+        outcome: "completed" as const,
+        tasks: source.state.tasks.map((item) => ({ ...item, status: "done" as const })),
+      },
+    };
+  };
+  const overview = { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(1, 1, { status: "done" })] }])], unassigned: [] };
+  const review = (files: number, commits = 2): RunReviewSource => ({
+    currentBranch: "main",
+    commits,
+    files: Array.from({ length: files }, (_, index) => `src/file-${index}.ts`),
+  });
+
+  it("TC-GUI-157: a review run whose merge would change 205 files lists 200 of them and counts all", () => {
+    const view = buildCanvas(
+      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(205)]]) }),
+      NOW,
+    );
+    expect(view.roadmaps[0]?.review).toMatchObject({ fileCount: 205, isMerged: false });
+    expect(view.roadmaps[0]?.review?.files).toHaveLength(200);
+  });
+
+  it("TC-GUI-154: the newest ended run with a branch is the review run, with its branch and what merging brings", () => {
+    const runs = [ended("20261125-100000"), ended("20261124-100000")];
+    const view = buildCanvas(sources({ overview, runs, reviews: new Map([["20261125-100000", review(2)]]) }), NOW);
+    expect(view.roadmaps[0]).toMatchObject({
+      branch: "luseen/auto/20261125-100000/run",
+      review: {
+        runId: "20261125-100000",
+        outcome: "completed",
+        tasksDone: 1,
+        tasksTotal: 1,
+        runBranch: "luseen/auto/20261125-100000/run",
+        currentBranch: "main",
+        commits: 2,
+        fileCount: 2,
+        isMerged: false,
+      },
+    });
+    expect(view.roadmaps[0]?.pastRuns[0]).toMatchObject({ tasksDone: 1, tasksBlocked: 0 });
+    expect(reviewCandidates(runs, 1).map((item) => item.state.runId)).toEqual(["20261125-100000", "20261124-100000"]);
+  });
+
+  it("TC-GUI-155: a run branch with nothing HEAD doesn't have is merged, and suggests nothing", () => {
+    const view = buildCanvas(
+      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(0, 0)]]) }),
+      NOW,
+    );
+    expect(view.roadmaps[0]?.review?.isMerged).toBe(true);
+    expect(nextStep(view, true)).toBeNull();
+  });
+
+  it("TC-GUI-156: a live run of the roadmap means no review run, and its branch is the live run's", () => {
+    const live = run(1, [1], []);
+    const runs = [live, ended("20261124-100000")];
+    expect(reviewCandidates(runs, 1)).toEqual([]);
+    const view = buildCanvas(sources({ overview, runs, reviews: new Map() }), NOW);
+    expect(view.roadmaps[0]).toMatchObject({ review: null, branch: live.state.runBranch });
+  });
+
+  it("TC-GUI-158: a run ready to review is the next step until it's merged", () => {
+    const view = buildCanvas(
+      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(1)]]) }),
+      NOW,
+    );
+    expect(nextStep(view, true)).toEqual({ kind: "review", roadmapId: 1, runId: "20261125-100000" });
   });
 });

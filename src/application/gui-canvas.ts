@@ -34,6 +34,7 @@ import {
 import type { SendEvent } from "../core/gui.js";
 import { limitsView, type LimitsView, type PlanLimits } from "../core/limits.js";
 import { redact } from "../core/redaction.js";
+import { readReviews, type ReadRunReview } from "./gui-review.js";
 
 export interface CanvasPorts {
   readonly readSources: () => Promise<CanvasSources>;
@@ -52,6 +53,8 @@ export interface CanvasPorts {
   readonly readTranscript: (file: string, from: TranscriptPosition | undefined) => Promise<TranscriptLines>;
   /** FR-GUI-057: the whole lines at a transcript's end, and when it was last written to. */
   readonly readTranscriptTail: (file: string) => Promise<{ readonly lines: string[]; readonly modifiedAt: Date }>;
+  /** FR-GUI-095: what merging a run branch would bring; without it, no run is offered for review. */
+  readonly readRunReview?: ReadRunReview;
   /** FR-GUI-083: the newest Claude plan limits luseen saved, or null when none are known. */
   readonly readLimits: () => Promise<PlanLimits | null>;
   readonly now: () => Date;
@@ -108,7 +111,11 @@ async function liveActivity(ports: CanvasPorts, sources: CanvasSources): Promise
 
 export async function readCanvas(ports: CanvasPorts): Promise<CanvasPayload> {
   const sources = await ports.readSources();
-  const canvas = buildCanvas({ ...sources, activity: await liveActivity(ports, sources) }, ports.now());
+  const reviews = ports.readRunReview === undefined ? undefined : await readReviews(sources, ports.readRunReview);
+  const canvas = buildCanvas(
+    { ...sources, activity: await liveActivity(ports, sources), ...(reviews === undefined ? {} : { reviews }) },
+    ports.now(),
+  );
   const saved = await ports.readLayout();
   const hasDocuments = ports.hasDocuments();
   return {

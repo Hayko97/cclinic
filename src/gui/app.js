@@ -22,6 +22,7 @@ import { refreshSetup, startSetup } from "./setup.js";
 import { drawList } from "./list.js";
 import { openPanel, openPastRun, panelUrl, refreshPanel, startAddTask, startPanel } from "./panel.js";
 import { recordView, startRouter, urls } from "./router.js";
+import { watchRunEnds } from "./review.js";
 
 // The token was only needed to load the page; keep it out of the address bar and history.
 if (location.search !== "") history.replaceState(null, "", `${location.pathname}${location.hash}`);
@@ -121,6 +122,10 @@ onDraw(applyFilters);
 onCanvasChange((canvas, payload) => {
   updateFilterChoices(canvas);
   showAttention(canvas, payload.nextStep);
+  watchRunEnds(canvas, (id) => {
+    showView("canvas");
+    openPanel({ kind: "roadmap", id, focus: "review" });
+  });
   drawList(canvas, openTask);
   refreshPanel();
   // FR-GUI-083: the Claude plan's limits, not dollars.

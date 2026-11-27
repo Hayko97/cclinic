@@ -59,6 +59,11 @@ describe("GUI on port 80", () => {
       planner: NO_PLANNER,
       readRunFiles: () => Promise.resolve(undefined),
       saveRunAnswer: () => Promise.resolve(),
+      review: {
+        preview: () => Promise.reject(new Error("unused")),
+        checkOut: () => Promise.resolve(""),
+        merge: () => Promise.reject(new Error("unused")),
+      },
       readAsset: () => Promise.resolve("<html></html>"),
     });
     server = await startGuiServer({ host: "127.0.0.1", port: 0, isPortFixed: true, handle });

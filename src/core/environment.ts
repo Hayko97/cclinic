@@ -56,6 +56,11 @@ export const ENVIRONMENT_FILE_PATH = `${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}`
 /** FR-ENV-037: what preview_start says when there's no environment file. */
 export const ENVIRONMENT_MISSING_FOR_PREVIEW = `There's no ${ENVIRONMENT_FILE_PATH}. Set up the local environment with the devops agent, or with the local-env skill if you can't run agents, then call preview_start again.`;
 
+/** FR-GUI-098: what a run's Preview in the GUI says when the project has no usable environment file. */
+export const REVIEW_ENVIRONMENT_SET_UP =
+  "Set up preview has the DevOps agent set up the local environment on this run's code, then starts the preview.";
+export const REVIEW_ENVIRONMENT_MISSING = `There's no ${ENVIRONMENT_FILE_PATH} yet. ${REVIEW_ENVIRONMENT_SET_UP}`;
+
 /** For anyone without the Claude CLI, or who said no: their own agent can do the same work (FR-ENV-007). */
 export const ENVIRONMENT_NEXT_STEP = `To set up a preview later, run "luseen environment", or ask your coding agent: "Use the local-env skill to set up the local environment for this project."`;
 

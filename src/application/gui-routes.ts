@@ -18,6 +18,7 @@ import {
   planUploadCheckSchema,
   planUploadSchema,
   runAnswerRequestSchema,
+  runMergeRequestSchema,
   SECURITY_HEADERS,
   tokenCookie,
   type GuiRequest,
@@ -46,6 +47,7 @@ import type { Planner } from "./gui-planning.js";
 import type { Jobs } from "./gui-jobs.js";
 import { askAuto } from "./gui-auto.js";
 import { askGenerate } from "./gui-setup.js";
+import { findReviewRun, type ReviewPorts } from "./gui-review.js";
 
 export interface GuiProject {
   readonly name: string;
@@ -78,6 +80,8 @@ export interface GuiPorts {
   readonly readRunFiles: (runId: string) => Promise<RunFiles | undefined>;
   /** FR-GUI-092: saves the answer to a task's question in a run, refused when the task isn't asking. */
   readonly saveRunAnswer: (runId: string, taskId: number, answer: string) => Promise<void>;
+  /** FR-GUI-097 to FR-GUI-099: a finished run's preview, its environment's setup and its merge. */
+  readonly review: ReviewPorts;
 }
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -157,7 +161,78 @@ async function stopRun(ports: GuiPorts): Promise<GuiResponse> {
   });
 }
 
+type ReviewAction = "run-preview" | "run-preview-setup" | "run-merge";
+
+/**
+ * FR-GUI-097 to FR-GUI-099: Preview, Set up preview and Merge, only on a roadmap's review run (FR-GUI-010). None
+ * runs beside a job that changes the project's files, or beside another of them, so two merges never meet.
+ */
+interface ReviewState {
+  /** A Preview, Set up preview or Merge is going. Commit the project and new jobs wait for it too. */
+  isBusy: boolean;
+  /** Runs whose Set up preview succeeded, so their next Preview adopts the environment it made (FR-GUI-098). */
+  readonly setUp: Set<string>;
+}
+
+const REVIEW_BUSY = "A preview or merge is already in progress. Try again when it ends.";
+
+async function reviewRun(
+  ports: GuiPorts,
+  action: ReviewAction,
+  runId: string,
+  request: GuiRequest,
+  busy: ReviewState,
+): Promise<GuiResponse> {
+  const { readRunReview } = ports.canvas;
+  const run =
+    readRunReview === undefined
+      ? undefined
+      : await findReviewRun(await ports.canvas.readSources(), readRunReview, runId);
+  if (run === undefined) return json(HTTP_STATUS.notFound, NOT_FOUND);
+  const blocker = blockingCommit(ports.jobs.list());
+  if (blocker !== undefined)
+    return json(HTTP_STATUS.conflict, { error: `Wait until ${blocker.command} (${blocker.id}) ends.` });
+  const merge = action === "run-merge" ? runMergeRequestSchema.safeParse(await request.readBody()) : undefined;
+  if (merge?.success === false) return json(HTTP_STATUS.badRequest, { error: firstMessage(merge.error.issues) });
+  if (busy.isBusy) return json(HTTP_STATUS.conflict, { error: REVIEW_BUSY });
+  busy.isBusy = true;
+  try {
+    switch (action) {
+      case "run-preview": {
+        const isSetUp = busy.setUp.delete(runId);
+        return json(HTTP_STATUS.ok, { preview: await ports.review.preview(run.state, isSetUp) });
+      }
+      case "run-preview-setup": {
+        const folder = await ports.review.checkOut(run.state);
+        const job = ports.jobs.start({ command: "review-environment", folder });
+        busy.setUp.delete(runId);
+        // Marked before the page hears the job ended, since both hear it from the same event.
+        const watch = ports.jobs.subscribe(job.id, (event) => {
+          if (event.type !== "end") return;
+          if (event.job.exitCode === 0) busy.setUp.add(runId);
+          watch?.stop();
+        });
+        if (watch !== undefined && !watch.job.isRunning && watch.job.exitCode === 0) busy.setUp.add(runId);
+        return json(HTTP_STATUS.created, { job });
+      }
+      case "run-merge": {
+        const branch = await ports.review.merge(run.state, merge?.success === true ? merge.data.into : "");
+        return json(HTTP_STATUS.ok, { message: `Merged ${run.state.runBranch} into ${branch}.` });
+      }
+    }
+  } catch (error) {
+    // FR-GUI-099: uncommitted changes are fixed by committing the project, so the page can offer it.
+    if (error instanceof UncommittedProjectError)
+      return json(HTTP_STATUS.conflict, { error: error.message, fix: error.fix });
+    if (error instanceof UsageError) return json(HTTP_STATUS.conflict, { error: error.message });
+    throw error;
+  } finally {
+    busy.isBusy = false;
+  }
+}
+
 export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Promise<GuiResponse> {
+  const reviewing: ReviewState = { isBusy: false, setUp: new Set() };
   return async (request) => {
     const access = checkAccess(request, ports);
     // FR-GUI-008: a refused request learns nothing about the project.
@@ -205,6 +280,8 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
           },
         });
       case "start-job": {
+        // Code review run 1: nothing starts beside a merge or a preview that's replacing files.
+        if (reviewing.isBusy) return json(HTTP_STATUS.conflict, { error: REVIEW_BUSY });
         const parsed = jobRequestSchema.safeParse(await request.readBody());
         if (!parsed.success) {
           // FR-GUI-015: an option value the CLI would refuse is named in the CLI's own words.
@@ -326,7 +403,12 @@ export function createGuiHandler(ports: GuiPorts): (request: GuiRequest) => Prom
       }
       case "stop-run":
         return stopRun(ports);
+      case "run-preview":
+      case "run-preview-setup":
+      case "run-merge":
+        return reviewRun(ports, route.name, route.runId, request, reviewing);
       case "commit-project": {
+        if (reviewing.isBusy) return json(HTTP_STATUS.conflict, { error: REVIEW_BUSY });
         const blocker = blockingCommit(ports.jobs.list());
         if (blocker !== undefined)
           return json(HTTP_STATUS.conflict, {

@@ -1,11 +1,19 @@
 /** `luseen gui`: the local web GUI for a project (spec: gui). */
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { openInBrowser } from "../adapters/browser/open-browser.js";
 import { commitProject } from "../adapters/git/commit-project.js";
+import {
+  checkOutForReview,
+  createRunReviewReader,
+  mergeRunBranch,
+  readProjectPrefix,
+} from "../adapters/git/run-review.js";
+import { startPreview, stopPreview } from "../adapters/preview/preview-runner.js";
+import { readEnvironmentFile } from "../adapters/storage/environment-store.js";
 import { claudeConfigFolder, claudeTranscriptPath } from "../adapters/llm/agent-process.js";
 import { isProcessRunning } from "../adapters/storage/file-lock.js";
 import { createAssetReader, startGuiServer } from "../adapters/http/gui-server.js";
@@ -27,6 +35,10 @@ import { createJobs, type JobProcess, type Jobs } from "../application/gui-jobs.
 import { resultOf } from "../application/gui-setup.js";
 import { createPlanner, type PlannerPorts } from "../application/gui-planning.js";
 import { createGuiHandler } from "../application/gui-routes.js";
+import type { PreviewOutcome, ReviewPorts } from "../application/gui-review.js";
+import { reviewWorktreePath, runMergeMessage } from "../core/automation.js";
+import { ENVIRONMENT_FOLDER } from "../core/constants/environment.js";
+import { ENVIRONMENT_FILE_PATH, REVIEW_ENVIRONMENT_MISSING, REVIEW_ENVIRONMENT_SET_UP } from "../core/environment.js";
 import { GUI_DEFAULT_PORT, GUI_HOST, GUI_TOKEN_BYTES, GUI_TOKEN_QUERY } from "../core/constants/gui.js";
 import { PLAN_ATTACHMENTS_FOLDER } from "../core/constants/agents.js";
 import { STYLE_GUIDE_PATH } from "../core/design.js";
@@ -117,9 +129,50 @@ function canvasPorts(
       locateTranscript(session.transcriptPath, session.id, path.join(claudeConfigFolder(environment), "projects")),
     readTranscript: readTranscriptLines,
     readTranscriptTail,
+    readRunReview: createRunReviewReader(target, { environment }),
     readLimits: () => readPlanLimits(environment),
     now: () => new Date(),
     every: repeat,
+  };
+}
+
+/** FR-GUI-097 to FR-GUI-099: a finished run's preview, from its own worktree, and its merge. */
+function reviewPorts(target: string, environment: NodeJS.ProcessEnv): ReviewPorts {
+  const git = { environment };
+  /** The project's folder in the run's review worktree, relative to the project (QA run 1, DEF-3). */
+  const projectIn = async (runId: string): Promise<string> =>
+    path.posix.join(reviewWorktreePath(runId), (await readProjectPrefix(target, git)).replace(/\/$/, ""));
+  const checkOut = async (run: { readonly runId: string; readonly runBranch: string }): Promise<string> => {
+    await checkOutForReview(target, { runBranch: run.runBranch, worktree: reviewWorktreePath(run.runId) }, git);
+    return projectIn(run.runId);
+  };
+  return {
+    checkOut,
+    preview: async (run, isSetUp): Promise<PreviewOutcome> => {
+      const projectEnvironment = path.join(target, ENVIRONMENT_FOLDER);
+      const reviewProject = path.join(target, await projectIn(run.runId));
+      // FR-GUI-098: only an environment Set up preview just made becomes the project's, added to what's there.
+      if (isSetUp && (await readEnvironmentFile(reviewProject)).kind === "valid")
+        await cp(path.join(reviewProject, ENVIRONMENT_FOLDER), projectEnvironment, { recursive: true });
+      const file = await readEnvironmentFile(target);
+      if (file.kind === "missing") return { status: "needs-setup", detail: REVIEW_ENVIRONMENT_MISSING };
+      if (file.kind === "invalid")
+        return {
+          status: "needs-setup",
+          detail: `${ENVIRONMENT_FILE_PATH} isn't valid: ${file.problems.join("; ")}. ${REVIEW_ENVIRONMENT_SET_UP}`,
+        };
+      // FR-GUI-097: the older preview of this run is stopped before its files are replaced.
+      if (existsSync(reviewProject)) await stopPreview(reviewProject, file.file);
+      const folder = path.join(target, await checkOut(run));
+      await cp(projectEnvironment, path.join(folder, ENVIRONMENT_FOLDER), { recursive: true });
+      const started = await startPreview(folder, file.file);
+      return { status: started.isRunning ? "started" : "failed", detail: started.detail };
+    },
+    merge: async (run, into) => {
+      // FR-GUI-099: never while a run started anywhere is going.
+      await checkNoRunGoing(target);
+      return mergeRunBranch(target, { runBranch: run.runBranch, message: runMergeMessage(run), into }, git);
+    },
   };
 }
 
@@ -311,6 +364,7 @@ export async function runGuiCommand(
       answers: { update: (key, decide) => openWorkflowStore(target).update(key, decide), now: () => new Date() },
       readRunFiles: (runId) => readRunFiles(target, runId),
       saveRunAnswer: (runId, taskId, answer) => saveRunAnswer(target, runId, taskId, answer),
+      review: reviewPorts(target, context.environment),
       planner,
     });
     const server = await startGuiServer({

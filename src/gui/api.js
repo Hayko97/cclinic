@@ -41,6 +41,11 @@ export const REPORTED_JOBS = new Set();
 
 export async function runJob(request) {
   const { job } = await api("/api/jobs", { method: "POST", body: JSON.stringify(request) });
+  return followJob(job);
+}
+
+/** Waits for a job the server started to end, as runJob does, such as Set up preview's (FR-GUI-098). */
+export function followJob(job) {
   REPORTED_JOBS.add(job.id);
   // The top bar's job count follows jobs started from anywhere on the page (FR-GUI-049).
   document.dispatchEvent(new Event(JOBS_CHANGED));
@@ -103,13 +108,16 @@ let noticeTimer;
 
 /**
  * FR-GUI-062: a notice in the page's polite live region, with optional actions such as a link to a job's output.
- * A success replaces the success shown before and closes itself; a failure stays, under any later notice, until
- * it's closed.
+ * A success replaces the success shown before and closes itself; a failure, or a sticky notice such as a run that
+ * ended (FR-GUI-096), stays, under any later notice, until it's closed.
  */
-export function notify(text, isError = false, action = undefined) {
+export function notify(text, isError = false, action = undefined, isSticky = false) {
   const actions = action === undefined ? [] : [action].flat();
   const notice = document.getElementById("notice");
-  const item = element("div", { className: `notice-item${isError ? " error" : ""}` });
+  const isKept = isError || isSticky;
+  const item = element("div", {
+    className: `notice-item${isError ? " error" : ""}${isSticky ? " sticky" : ""}`,
+  });
   const remove = () => {
     item.remove();
     notice.classList.toggle("error", notice.querySelector(".notice-item.error") !== null);
@@ -119,7 +127,7 @@ export function notify(text, isError = false, action = undefined) {
       element("span", { className: "notice-text" }, text),
       ...actions.map((item) => element("button", { type: "button", className: "link", onClick: item.run }, item.label)),
       // The close button's mark is drawn by CSS, so the notice's text stays just the message.
-      isError
+      isKept
         ? element("button", {
             type: "button",
             className: "notice-close",
@@ -130,11 +138,11 @@ export function notify(text, isError = false, action = undefined) {
     ].filter((part) => part !== null),
   );
   // Only one success shows at a time; failures stay until they're closed.
-  for (const shown of notice.querySelectorAll(".notice-item:not(.error)")) shown.remove();
+  for (const shown of notice.querySelectorAll(".notice-item:not(.error):not(.sticky)")) shown.remove();
   clearTimeout(noticeTimer);
   notice.append(item);
   notice.classList.toggle("error", notice.querySelector(".notice-item.error") !== null);
-  if (!isError) noticeTimer = setTimeout(remove, NOTICE_DURATION_MS);
+  if (!isKept) noticeTimer = setTimeout(remove, NOTICE_DURATION_MS);
 }
 
 export const STATUS_LABELS = { open: "Open", "in-progress": "In progress", done: "Done" };

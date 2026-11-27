@@ -11,8 +11,10 @@ import {
   FIRST_RUN_ID_SUFFIX,
   MAX_REVIEW_DIFF_CHARS,
   READ_ONLY_TOOLS,
+  REVIEW_WORKTREE_NAME,
   RUN_ID_FIELD_DIGITS,
   RUN_LOGS_FOLDER,
+  RUN_WORKTREES_FOLDER,
   WIP_COMMIT_MARKER,
   WORKTREE_AGENT_ALLOWED_TOOLS,
   WRITING_TOOLS,
@@ -282,6 +284,16 @@ export function taskBranchName(runId: string, taskId: number, attempt = 1): stri
 /** FR-AUTO-054: the branch an integration attempt of an earlier run works on. */
 export function integrationBranchName(runId: string, earlierRunId: string, attempt = 1): string {
   return `${AUTO_BRANCH_PREFIX}/${runId}/integrate-${earlierRunId}${attempt > 1 ? `-attempt-${attempt}` : ""}`;
+}
+
+/** FR-GUI-097: where a finished run's code is checked out for its preview, relative to the project. */
+export function reviewWorktreePath(runId: string): string {
+  return `${AUTO_FOLDER}/${runId}/${RUN_WORKTREES_FOLDER}/${REVIEW_WORKTREE_NAME}`;
+}
+
+/** FR-GUI-099: the message of a run branch's merge into the user's branch. */
+export function runMergeMessage(state: Pick<RunState, "runId" | "roadmapId" | "roadmapTitle">): string {
+  return `Merge luseen run ${state.runId}: roadmap #${state.roadmapId} ${state.roadmapTitle}`;
 }
 
 /** FR-AUTO-013: the message of a task's merge into the run branch, which FR-AUTO-053 reads back. */

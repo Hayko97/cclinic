@@ -64,3 +64,26 @@ export async function startPreview(target: string, environment: EnvironmentFile)
   }
   return { isRunning, detail: lines.join("\n") };
 }
+
+/**
+ * FR-GUI-097: runs each part's `stop` command, so a preview's servers let go of their ports and files before they're
+ * replaced. A stop that fails or hangs is given up on after the settle time, as the new start then says why.
+ */
+export async function stopPreview(target: string, environment: EnvironmentFile): Promise<void> {
+  for (const part of environment.parts) {
+    if (part.stop === undefined) continue;
+    const child = spawn(part.stop, { cwd: target, shell: true, stdio: "ignore" });
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGTERM");
+        resolve();
+      }, PREVIEW_SETTLE_MS);
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      child.once("error", done);
+      child.once("exit", done);
+    });
+  }
+}

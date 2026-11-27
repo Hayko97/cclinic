@@ -45,6 +45,7 @@ export const GUI_ASSETS = {
     "markdown.js",
     "router.js",
     "limits.js",
+    "review.js",
     "styles.css",
   ],
 } as const;
@@ -87,6 +88,10 @@ export const BROWSER_OPEN_TIMEOUT_MS = 10_000;
 
 /** FR-GUI-022, FR-GUI-042, FR-GUI-075: how often the canvas and an open transcript are checked for changes. */
 export const CANVAS_POLL_MS = 1_000;
+/** FR-GUI-095: the most changed files a run's Review section lists; the rest are counted. */
+export const REVIEW_MAX_FILES = 200;
+/** FR-GUI-099: the longest branch name a merge request may name. */
+export const GIT_BRANCH_MAX_CHARS = 255;
 export const TRANSCRIPT_POLL_MS = 1_000;
 /** FR-GUI-077: an interactive session seen within this long counts as working now. */
 export const SESSION_ACTIVITY_MS = 300_000;
