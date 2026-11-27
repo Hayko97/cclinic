@@ -14,6 +14,10 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 - **Never invent behaviour.** Show only what the spec says. If the spec doesn't say, list it under open questions.
 - **Keep it simple.** Short sentences, small diagrams, and one idea per image.
 
+## Asking the user
+
+Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text. With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own. Without a question tool, list the options in your text.
+
 ## Steps
 
 1. **Read the change.** Read the spec's `spec.md`, `validation.md` and `verification.md` in `.luseen/sdd/specs/<spec-name>/`, and the spec's uncommitted changes, such as its diff against the last commit. Then read the code that the changed requirements touch. If `.luseen/sdd` doesn't exist, stop and ask the user to run `luseen` in the project root to generate it.
@@ -30,7 +34,7 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 
    Link images with relative paths, such as `![Mockup, not built yet: the new menu](images/after-1.svg)`.
 6. **Check it.** Every changed requirement appears, every Mermaid block is valid, every image link works, and every after image says it's a mockup.
-7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose:
+7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged):
    - **`approve`:** the spec is ready to implement.
    - **`refine`:** refine the spec with the changes they ask for, and review it again.
 

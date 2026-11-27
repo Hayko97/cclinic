@@ -23,3 +23,4 @@ Acceptance criteria from the user's point of view.
 | VAL-SKILL-017 | FR-SKILL-035 | Extending a roadmap doesn't duplicate it. | New proposals build on my existing roadmaps without repeating their tasks, and extensions only add milestones at the end. |
 | VAL-SKILL-018 | FR-SKILL-036 | The PM can turn one idea into one clear task. | Asking for a single task gives me one well-scoped task with its spec, dependencies and best-fitting milestone. |
 | VAL-SKILL-019 | FR-SKILL-037 | Bugs QA finds go straight to the developer. | With the installed skills, a failed QA run leads to a fix and another QA run, not a question to me. |
+| VAL-SKILL-020 | FR-SKILL-038, FR-SKILL-039 | The skills ask me their choices as Claude cards too | Approving a spec, a review doc or a design system, choosing a visual direction, answering a blocker, approving an implementation and the commit all come as cards, and luseen's own approval cards aren't asked twice |

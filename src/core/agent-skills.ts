@@ -35,6 +35,7 @@ import {
 import { PM_AGENT_NAME, PM_AGENT_PLAN_TOOL_NAMES } from "./constants/plugin.js";
 import { MCP_SERVER_NAME } from "./constants/workflow.js";
 import { UI_DESIGN_SKILL } from "./design.js";
+import { ASK_WITH_CARDS, CARD_FORMAT, TOOL_CARD } from "./question-cards.js";
 
 export interface AgentSkill {
   readonly name: string;
@@ -83,7 +84,7 @@ Each spec is a folder, \`{{DOCS}}/specs/<kebab-case-name>/\`, with exactly three
 - **Evidence:** cite \`path:line\`, \`path:start-end\`, \`document.pdf:page\` or \`document.docx#Heading\`. For a new request with no document, cite where it came from, such as \`user request\`.
 - **Unknowns:** never invent an answer. Add it to \`{{DOCS}}/open-questions.md\`.`;
 
-const REVIEW_OPTIONS = `Then offer the user three options, and stop until they choose one:
+const REVIEW_OPTIONS = `Then offer the user three options on a card ${TOOL_CARD}, and stop until they choose one:
    - **\`approve\`:** the spec is ready to implement.
    - **\`refine\`:** refine the spec with the changes they ask for, and ask again.
    - **\`review-doc\`:** use the \`${REVIEW_DOC_SKILL_NAME}\` skill to write a visual doc of how the project will work and look after the change.
@@ -91,7 +92,7 @@ const REVIEW_OPTIONS = `Then offer the user three options, and stop until they c
    Don't implement it in this skill.`;
 
 /** FR-INSTR-039 to FR-INSTR-042, FR-CREV-024: problems left for later become tasks. */
-const SAVE_FOR_LATER = `**Save problems left for later.** Without asking, save as a task each problem this change won't fix: a review follow-up or a bug you noticed in code the change doesn't touch, and each failed test case or \`blocking\` or \`should-fix\` finding still open when you stop after the 3rd QA run or review. Don't save problems fixed in this change. Check the open tasks first, and skip a problem one of them already records. Save each with \`task_add\` if you have the luseen MCP tools, or \`luseen tasks add\` otherwise, with no milestone: a title naming the problem, a description with the file and line, what's wrong, where it was found (QA run, review run or while working) and a suggested fix, and the spec's name (\`spec\` for \`task_add\`, \`--spec\` for \`luseen tasks add\`) when a spec covers that code. If you can't save one, say so, and list it in the report. In the report, list the tasks saved with their IDs. Then list the \`nit\` findings left and the findings you disagreed with, and ask the user on a card which of them, or anything else, to save as tasks for later, and save only those they choose. This question isn't approval, and you can ask it with the approval question. In an unattended run, don't ask it, and don't save those.`;
+const SAVE_FOR_LATER = `**Save problems left for later.** Without asking, save as a task each problem this change won't fix: a review follow-up or a bug you noticed in code the change doesn't touch, and each failed test case or \`blocking\` or \`should-fix\` finding still open when you stop after the 3rd QA run or review. Don't save problems fixed in this change. Check the open tasks first, and skip a problem one of them already records. Save each with \`task_add\` if you have the luseen MCP tools, or \`luseen tasks add\` otherwise, with no milestone: a title naming the problem, a description with the file and line, what's wrong, where it was found (QA run, review run or while working) and a suggested fix, and the spec's name (\`spec\` for \`task_add\`, \`--spec\` for \`luseen tasks add\`) when a spec covers that code. If you can't save one, say so, and list it in the report. In the report, list the tasks saved with their IDs. Then list the \`nit\` findings left and the findings you disagreed with, and ask the user on a card which of them, or anything else, to save as tasks for later, and save only those they choose. This question isn't approval. You can ask it with the approval question when you ask that yourself; with the luseen MCP tools, ask it on its own card before calling \`workflow_advance\` for the approval, whose card is shown unchanged. In an unattended run, don't ask it, and don't save those.`;
 
 const MISSING_DOCS = `If \`{{DOCS}}\` doesn't exist, stop and ask the user to run \`luseen\` in the project root to generate it.`;
 
@@ -103,6 +104,8 @@ export const AGENT_SKILLS: readonly AgentSkill[] = [
     body: `# Create a spec
 
 Write a spec that a developer and an automation tester could each work from without asking more questions. Don't write production code in this skill.
+
+${ASK_WITH_CARDS}
 
 ## Steps
 
@@ -135,6 +138,8 @@ ${REGENERATE_WARNING}
     body: `# Refine a spec
 
 Make an existing spec more accurate and testable, without changing what the project intends unless the user agrees.
+
+${ASK_WITH_CARDS}
 
 ## Steps
 
@@ -220,10 +225,12 @@ Follow the project's rules on commit messages and on disclosing AI assistance. W
 
 Turn a spec into working, tested code, and report honestly on each requirement.
 
+${ASK_WITH_CARDS}
+
 ## Steps
 
 1. **Read the spec.** Read its \`spec.md\`, \`validation.md\` and \`verification.md\` in \`{{DOCS}}/specs/<name>/\`. ${MISSING_DOCS} If the spec doesn't exist, use the \`create-spec\` skill first.
-2. **Check for blockers.** Read \`{{DOCS}}/open-questions.md\`. If an open question affects a requirement you're about to build, stop and ask the user. Don't guess.
+2. **Check for blockers.** Read \`{{DOCS}}/open-questions.md\`. If an open question affects a requirement you're about to build, stop and ask the user, on a card when the answer has options. Don't guess.
 3. **Check that it's approved.** If the spec was changed for this work and the user hasn't approved it, show them the changes and ask first. Don't write code until they approve.
 4. **Follow the \`write-code\` skill** for all code. If your agent can't load it, read \`.agents/skills/write-code/SKILL.md\`.
 5. **Plan briefly.** List the requirements in a sensible build order, and what each one touches. For a large spec, share the plan with the user before starting.
@@ -238,8 +245,8 @@ Turn a spec into working, tested code, and report honestly on each requirement.
 10. **Review the code.** Once QA passes, review the change with the \`${REVIEW_CODE_SKILL_NAME}\` skill, naming the files the change touched, in a separate agent if your tool can run one. Fix each \`blocking\` and \`should-fix\` finding with \`write-code\`, without changing behaviour the spec doesn't ask to change, or say in the report why you think it's wrong. If a finding shows the spec is wrong, stop and use the \`refine-spec\` skill with the user's agreement. Fix \`nit\` findings only if the user asks. After fixing, run QA again, then the review again. If the fixes need QA and the 3 QA runs are used up, stop: report the findings and the untested fixes, save the findings as tasks (step 13), and show how to review it if the preview can start, instead of asking for approval. The review runs at most 3 times for a change, counting every run, and the count starts again only after the user replies. If the 3rd review still has \`blocking\` or \`should-fix\` findings, stop: report them, save them as tasks (step 13), and show how to review it if the preview can start, instead of asking for approval. If your tool has the luseen MCP tools, report each review with \`review_report\`, with its verdict and findings by severity.
 11. **Update the spec.** Set each finished requirement's status to \`confirmed\`, and update its evidence to point to the code. Only do this for requirements that work.
 12. **Show how to review it.** Run each \`start\` command in \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\`, so the local environment includes this change, leave it running, and give the user a link, build or command to try. If the file doesn't exist, set it up with the \`${DEVOPS_AGENT_NAME}\` agent, or with the \`${LOCAL_ENV_SKILL_NAME}\` skill if you can't run agents.
-13. **Report and ask for review,** using the format below, with the review findings fixed, disputed and left, and whether the agent's built-in code review ran. ${SAVE_FOR_LATER} Give the steps for each \`manual\` test case QA didn't run, so the user can test it by hand. Ask the user to approve the implementation or request changes. If they request changes, make them, run QA and the review again, show how to review it again, and ask again.
-14. **Ask to commit.** Once they approve the implementation, ask whether to commit. Only if they agree, commit the spec, code and tests for this change together, following the project's commit conventions and referencing the requirement IDs. Stage only files that belong to this change, and don't include secrets. State any test that failed or wasn't run, and any \`blocking\` or \`should-fix\` finding still open, before asking. If they decline, leave the changes uncommitted.
+13. **Report and ask for review,** using the format below, with the review findings fixed, disputed and left, and whether the agent's built-in code review ran. ${SAVE_FOR_LATER} Give the steps for each \`manual\` test case QA didn't run, so the user can test it by hand. Ask the user on a card ${TOOL_CARD} to approve the implementation or request changes. If they request changes, make them, run QA and the review again, show how to review it again, and ask again.
+14. **Ask to commit.** Once they approve the implementation, ask on a card ${TOOL_CARD} whether to commit. Only if they agree, commit the spec, code and tests for this change together, following the project's commit conventions and referencing the requirement IDs. Stage only files that belong to this change, and don't include secrets. State any test that failed or wasn't run, and any \`blocking\` or \`should-fix\` finding still open, before asking. If they decline, leave the changes uncommitted.
 
 ## Report format
 
@@ -342,11 +349,13 @@ Give the user a real way to try the project and each change. Report only what yo
 - **Don't change the project's existing Docker files.** Put new files in \`${ENVIRONMENT_FOLDER}/\`.
 - **Don't stop anything you didn't start, or delete data volumes,** without asking.
 
+${ASK_WITH_CARDS}
+
 ## Set up the environment
 
 Skip this if \`${ENVIRONMENT_FOLDER}/${ENVIRONMENT_FILE}\` already exists and still works.
 
-1. **Identify what runs.** Read \`{{DOCS}}/stack.md\` and \`architecture.md\` if they exist, plus the project's manifests. List each part that runs, and its type. If it's unclear, ask the user. If nobody can answer, stop and report what you found, without guessing.
+1. **Identify what runs.** Read \`{{DOCS}}/stack.md\` and \`architecture.md\` if they exist, plus the project's manifests. List each part that runs, and its type. If it's unclear, ask the user on a card. If nobody can answer, stop and report what you found, without guessing.
 
    | Type | Signs | Preview |
    |---|---|---|
@@ -486,6 +495,8 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 - **Never invent behaviour.** Show only what the spec says. If the spec doesn't say, list it under open questions.
 - **Keep it simple.** Short sentences, small diagrams, and one idea per image.
 
+${ASK_WITH_CARDS}
+
 ## Steps
 
 1. **Read the change.** Read the spec's \`spec.md\`, \`validation.md\` and \`verification.md\` in \`{{DOCS}}/specs/<spec-name>/\`, and the spec's uncommitted changes, such as its diff against the last commit. Then read the code that the changed requirements touch. ${MISSING_DOCS}
@@ -502,7 +513,7 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 
    Link images with relative paths, such as \`![Mockup, not built yet: the new menu](images/after-1.svg)\`.
 6. **Check it.** Every changed requirement appears, every Mermaid block is valid, every image link works, and every after image says it's a mockup.
-7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose:
+7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose on a card ${TOOL_CARD}:
    - **\`approve\`:** the spec is ready to implement.
    - **\`refine\`:** refine the spec with the changes they ask for, and review it again.
 
@@ -652,7 +663,7 @@ Analyse every prompt, and follow this lifecycle:
 
 **With the luseen MCP tools.** If your tool has the luseen MCP tools, call \`workflow_status\` at the start of each prompt, use \`tasks_list\` instead of \`luseen tasks list --json\`, and move through every stage with the tools: \`workflow_begin\` when a change starts, \`task_start\` for a task, \`workflow_advance\` to move on, \`qa_report\` after each QA run, \`review_report\` after each review, with its verdict and findings by severity, and \`preview_start\` for the preview. Never answer an approval question yourself, and never run \`luseen approve\`: only the user answers them. When a tool replies \`ask-user\` with a card, ask the user with exactly that card, unchanged, then call the same tool again. With the tools, the spec options, the implementation approval and the commit are asked only by the tool, through \`workflow_advance\`: don't ask them with a card of your own first, so the user is asked once. When a tool refuses a step, tell the user why, and don't work around it. Without the tools, follow the steps below.
 
-**Ask with question cards.** Ask every question that has options as a question card, with your tool's question tool, such as \`AskUserQuestion\`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text: what changed, the review link or path, the steps to test. This covers the open-task choice, which spec a change belongs to, the spec options, the implementation approval, which findings to save as tasks, and the commit. It applies with the luseen MCP tools too, except the spec options, the implementation approval and the commit, which the tool asks. Only if your tool has no question tool, list the options in your text.
+**Ask with question cards.** ${CARD_FORMAT}: what changed, the review link or path, the steps to test. This covers the open-task choice, which spec a change belongs to, the spec options, the implementation approval, which findings to save as tasks, and the commit. It applies with the luseen MCP tools too, except the spec options, the implementation approval and the commit, which the tool asks. Only if your tool has no question tool, list the options in your text.
 
 **0. Check open tasks.** On every prompt, first run \`luseen tasks list --json\`. If it lists tasks and the prompt isn't about one of them, list them (ID, title, status, spec), and ask the user on a card to choose: work on one of them, remove it with \`luseen tasks remove <id>\` and continue with the prompt, or keep it and continue with the prompt. Once the user chooses to keep them, don't ask about the same tasks again in this conversation, only when a new task appears. Don't list tasks you saved yourself in this conversation (stage 3), whatever the user answered before. If there are no tasks, don't mention them. If the command fails, say so in one line and continue.
 

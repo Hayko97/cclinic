@@ -249,7 +249,9 @@ describe("agent workflow", () => {
   it.each(["create-spec", "refine-spec"])("TC-INSTR-016: %s asks for review and doesn't implement", (name) => {
     const body = skill(name).body;
     expect(body).toContain("Ask for review, and stop");
-    expect(body).toContain("offer the user three options, and stop until they choose one");
+    expect(body).toContain(
+      "offer the user three options on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged), and stop until they choose one",
+    );
     expect(body).toContain("Don't implement it in this skill");
   });
 
@@ -1002,5 +1004,68 @@ describe("question cards (FR-INSTR-043, FR-INSTR-044)", () => {
       );
       expect(block.split("\n").length).toBeLessThan(200);
     }
+  });
+});
+
+describe("skills ask with question cards (FR-SKILL-038, FR-SKILL-039)", () => {
+  const ASKING = ["create-spec", "refine-spec", "implement-spec", "review-doc", "local-env", "ui-design"];
+
+  it.each(ASKING)("TC-SKILL-053: %s holds the card rule", (name) => {
+    const text = render(name);
+    for (const part of [
+      "## Asking the user",
+      "Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next",
+      "If you recommend one, put it first and mark it",
+      "Put what the user is deciding just before the card, in your text",
+      "With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own",
+      "Without a question tool, list the options in your text",
+    ])
+      expect(text).toContain(part);
+  });
+
+  it.each(["test-spec", "review-code", "write-code"])(
+    "TC-SKILL-053: %s asks no choices, so has no card rule",
+    (name) => {
+      expect(render(name)).not.toContain("## Asking the user");
+    },
+  );
+
+  it("TC-SKILL-054: each skill's own choices are asked on a card", () => {
+    for (const name of ["create-spec", "refine-spec"])
+      expect(render(name)).toContain(
+        "offer the user three options on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged), and stop until they choose one",
+      );
+    expect(render("review-doc")).toContain(
+      "ask them to review it and choose on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged):",
+    );
+    const implement = render("implement-spec");
+    expect(implement).toContain("stop and ask the user, on a card when the answer has options");
+    expect(implement).toContain(
+      "Ask the user on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged) to approve the implementation or request changes",
+    );
+    expect(implement).toContain("ask the user on a card which of them, or anything else, to save as tasks for later");
+    expect(implement).toContain(
+      "ask on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged) whether to commit",
+    );
+    const design = render("ui-design");
+    expect(design).toContain("Then present 2 or 3 visual directions on a card");
+    expect(design).toContain("offer two options on a card:");
+    expect(render("local-env")).toContain("If it's unclear, ask the user on a card.");
+  });
+});
+
+describe("the save-findings question with the luseen MCP tools (FR-INSTR-042)", () => {
+  it("TC-INSTR-075: AGENTS.md and implement-spec ask it on its own card before workflow_advance", () => {
+    const rule =
+      "This question isn't approval. You can ask it with the approval question when you ask that yourself; with the luseen MCP tools, ask it on its own card before calling `workflow_advance` for the approval, whose card is shown unchanged.";
+    expect(AGENT_WORKFLOW).toContain(rule);
+    expect(render("implement-spec")).toContain(rule);
+  });
+
+  it("TC-INSTR-070, TC-SKILL-053: AGENTS.md and the skills word the card the same way", () => {
+    const format =
+      "Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text";
+    expect(AGENT_WORKFLOW).toContain(format);
+    expect(render("create-spec")).toContain(format);
   });
 });

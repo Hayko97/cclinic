@@ -7,6 +7,10 @@ description: "Writes a new spec for a feature or capability, with requirements, 
 
 Write a spec that a developer and an automation tester could each work from without asking more questions. Don't write production code in this skill.
 
+## Asking the user
+
+Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text. With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own. Without a question tool, list the options in your text.
+
 ## Steps
 
 1. **Read the context.** Read `.luseen/sdd/README.md`, `overview.md`, `architecture.md` and `open-questions.md`. If `.luseen/sdd` doesn't exist, stop and ask the user to run `luseen` in the project root to generate it.
@@ -16,7 +20,7 @@ Write a spec that a developer and an automation tester could each work from with
 5. **Write the three files,** using the format below. Scope one capability per spec, and split it if it's growing into several.
 6. **Add it to the specs table** in `.luseen/sdd/README.md`.
 7. **Check your work** using the checklist below.
-8. **Ask for review, and stop.** Summarise the spec and any open questions. Then offer the user three options, and stop until they choose one:
+8. **Ask for review, and stop.** Summarise the spec and any open questions. Then offer the user three options on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged), and stop until they choose one:
    - **`approve`:** the spec is ready to implement.
    - **`refine`:** refine the spec with the changes they ask for, and ask again.
    - **`review-doc`:** use the `review-doc` skill to write a visual doc of how the project will work and look after the change.

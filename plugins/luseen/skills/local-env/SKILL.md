@@ -16,11 +16,15 @@ Give the user a real way to try the project and each change. Report only what yo
 - **Don't change the project's existing Docker files.** Put new files in `.luseen/environment/`.
 - **Don't stop anything you didn't start, or delete data volumes,** without asking.
 
+## Asking the user
+
+Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text. With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own. Without a question tool, list the options in your text.
+
 ## Set up the environment
 
 Skip this if `.luseen/environment/environment.json` already exists and still works.
 
-1. **Identify what runs.** Read `.luseen/sdd/stack.md` and `architecture.md` if they exist, plus the project's manifests. List each part that runs, and its type. If it's unclear, ask the user. If nobody can answer, stop and report what you found, without guessing.
+1. **Identify what runs.** Read `.luseen/sdd/stack.md` and `architecture.md` if they exist, plus the project's manifests. List each part that runs, and its type. If it's unclear, ask the user on a card. If nobody can answer, stop and report what you found, without guessing.
 
    | Type | Signs | Preview |
    |---|---|---|

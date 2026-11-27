@@ -307,3 +307,19 @@ describe("review-code skill", () => {
     expect(readFileSync(path.join(foreign, SHARED_REVIEWER), "utf8")).toBe(mine);
   });
 });
+
+describe("question cards in the installed skills (FR-SKILL-038)", () => {
+  const ASKING = ["create-spec", "refine-spec", "implement-spec", "review-doc", "local-env", "ui-design"];
+  const RULE = "Ask every question that has options as a question card, with your tool's question tool";
+
+  it("TC-SKILL-055: the installed and plugin copies of the six skills hold the card rule", async () => {
+    const root = makeTempFolder();
+    await install(root);
+    const repo = path.resolve(import.meta.dirname, "../..");
+    for (const name of ASKING) {
+      for (const folder of [".agents/skills", ".claude/skills"])
+        expect(readFileSync(path.join(root, folder, name, "SKILL.md"), "utf8")).toContain(RULE);
+      expect(readFileSync(path.join(repo, "plugins/luseen/skills", name, "SKILL.md"), "utf8")).toContain(RULE);
+    }
+  });
+});
