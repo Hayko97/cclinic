@@ -3,7 +3,7 @@
  * transcript entries of a session, and the canvas layout (spec: gui). Pure: no I/O.
  */
 import { z } from "zod";
-import type { AgentSession, RunState, TaskRun } from "./automation.js";
+import type { AgentSession, RunState, TaskRun, UserAnswer } from "./automation.js";
 import {
   LAYOUT,
   LAYOUT_MAX_COORDINATE,
@@ -144,6 +144,8 @@ export interface TaskRunView {
   readonly question: string | null;
   /** FR-AUTO-008: the task needing the user that it waits for. */
   readonly waitingFor: number | null;
+  /** FR-AUTO-059: the PM's answer in force, which the user may replace with their own. */
+  readonly pmAnswer: { readonly question: string; readonly answer: string } | null;
 }
 
 export interface RoadmapView {
@@ -190,6 +192,8 @@ export interface LiveRunView {
   readonly runBranch: string;
   /** FR-GUI-031: the process to stop, for a run the GUI didn't start. */
   readonly pid: number | null;
+  /** FR-GUI-093: why the run starts no agent now, and until when if it knows. */
+  readonly waiting: { readonly reason: string; readonly until: string | null } | null;
   readonly tasks: readonly {
     readonly taskId: number;
     readonly title: string;
@@ -232,6 +236,10 @@ function liveRunView(run: RunSource): LiveRunView {
     developers: state.developers,
     runBranch: state.runBranch,
     pid: run.pid,
+    waiting:
+      state.waiting === undefined || state.waiting === null
+        ? null
+        : { reason: shown(state.waiting.reason), until: state.waiting.until },
     tasks: state.tasks.map((task) => ({
       taskId: task.taskId,
       title: shown(task.title),
@@ -396,6 +404,12 @@ function stepsOf(taskId: number, runs: readonly RunSource[], change: WorkflowSta
   return change === undefined ? null : workflowSteps(change);
 }
 
+/** FR-AUTO-059: the PM's answer, when it's the latest; a user's answer after it replaces it. */
+function pmAnswerOf(answers: readonly UserAnswer[]): TaskRunView["pmAnswer"] {
+  const latest = answers.at(-1);
+  return latest?.by === "pm" ? { question: shown(latest.question), answer: shown(latest.answer) } : null;
+}
+
 /**
  * FR-GUI-092: the task in the newest run it started in or waits for an answer in. Runs saved before attempts
  * have none.
@@ -425,6 +439,7 @@ function taskRunView(taskId: number, runs: readonly RunSource[]): TaskRunView | 
     })),
     question: typeof saved.question === "string" ? shown(saved.question) : null,
     waitingFor: saved.waitingFor ?? null,
+    pmAnswer: pmAnswerOf(saved.answers ?? []),
   };
 }
 

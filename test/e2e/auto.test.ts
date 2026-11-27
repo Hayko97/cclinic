@@ -1,11 +1,23 @@
 /** `luseen auto` through the built binary, with a scripted fake `claude`. */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
+import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
 import { AUTO_REQUIRED_SKILLS } from "../../src/core/constants/agents.js";
+import { beginChange } from "../../src/core/workflow.js";
 import { makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -95,6 +107,18 @@ const approving: FakeClaudeRule[] = [
 const base = (root: string): string[] => ["auto", "-C", root, "--roadmap", "1", "--yes"];
 
 describe("luseen auto", () => {
+  it("TC-AUTO-113: --keep-going shows in the plan of a dry run, and without it the plan doesn't say so", () => {
+    const root = project();
+    const { env } = environment(approving);
+    const keepGoing = luseen(["auto", "-C", root, "--roadmap", "1", "--keep-going", "--dry-run", "--json"], env);
+    expect(keepGoing.code, keepGoing.stderr).toBe(0);
+    expect((JSON.parse(keepGoing.stdout) as { plan: string }).plan).toContain(
+      "Keeps going until every task is done or you stop it.",
+    );
+    const once = luseen(["auto", "-C", root, "--roadmap", "1", "--dry-run", "--json"], env);
+    expect((JSON.parse(once.stdout) as { plan: string }).plan).not.toContain("Keeps going");
+  });
+
   it("TC-AUTO-002, TC-AUTO-064: invalid options, and the removed --max-budget-usd, exit 2, and nothing starts", () => {
     const root = project();
     const { env, record } = environment(approving);
@@ -243,6 +267,39 @@ describe("luseen auto", () => {
     expect(second.code).toBe(2);
     expect(second.stderr).toMatch(/Automated run \d{8}-\d{6} \(process \d+\) is already working/);
     expect(await finished).toBe(0);
+  });
+
+  it("TC-AUTO-116: a --keep-going run with nothing it can do stays alive and waiting, and exits 130 on Ctrl+C", async () => {
+    const root = project(1);
+    // Task 1 waits for task 2, which someone works on by hand, so the run can do nothing.
+    const store = openTaskStore(path.join(root, ".luseen"), "update");
+    const byHand = store?.addTask({ title: "By hand" });
+    if (store === undefined || byHand === undefined) throw new Error("No store");
+    store.setStatus(byHand.id, "in-progress");
+    store.addDependency(1, byHand.id);
+    store.close();
+    mkdirSync(path.join(root, ".luseen/workflow"), { recursive: true });
+    await openWorkflowStore(root).save(
+      beginChange(
+        { changeType: "feature", spec: "core", taskId: byHand.id },
+        { key: `task-${byHand.id}`, approverMode: "user", now: new Date().toISOString() },
+      ),
+    );
+    const { env } = environment(approving);
+    const child = spawn(process.execPath, [path.join(REPO, "bin/luseen.js"), ...base(root), "--keep-going"], { env });
+    const finished = new Promise<number | null>((resolve) => child.on("close", resolve));
+    const runJson = (): string | undefined => {
+      const folder = path.join(root, ".luseen/auto");
+      const runId = existsSync(folder) ? readdirSync(folder).find((name) => name !== ".lock") : undefined;
+      const file = runId === undefined ? undefined : path.join(folder, runId, "run.json");
+      return file !== undefined && existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    };
+    await waitFor(() => runJson()?.includes("Nothing can go on now") === true);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(child.exitCode).toBeNull();
+    child.kill("SIGINT");
+    expect(await finished).toBe(130);
+    expect(JSON.parse(runJson() ?? "{}")).toMatchObject({ outcome: "interrupted" });
   });
 
   it("TC-AUTO-037: Ctrl+C stops the agents, keeps branches, reopens tasks, writes the report and exits 130", async () => {

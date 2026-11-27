@@ -238,6 +238,10 @@ export const AUTO_LIMITS = {
   /** FR-AUTO-051: tasks the PM may add for one failing task in a run, and for a task the PM itself added. */
   addedTasksPerTask: 3,
   addedTasksPerAddedTask: 1,
+  /** FR-AUTO-059: how often the PM may answer one task's question in a run. */
+  pmAnswersPerTask: 3,
+  /** FR-AUTO-059: tries at a valid PM answer before the task asks the user. */
+  pmAnswerTries: 3,
 } as const;
 
 /** FR-AUTO-048, FR-AUTO-050: the most of a reason, diagnosis field or question a run saves; a longer one is cut. */
@@ -246,6 +250,12 @@ export const AUTO_REASON_MAX_CHARS = 2_000;
 export const DIAGNOSIS_LOG_MAX_CHARS = 20_000;
 /** FR-AUTO-050: how often a run checks for the user's answers while a task waits for one. */
 export const ANSWER_POLL_MS = 2_000;
+
+/** FR-AUTO-060: how often a --keep-going run with nothing to do checks for new tasks, answers and changes. */
+export const IDLE_CHECK_MS = 60_000;
+
+/** FR-AUTO-061: how often a --keep-going run checks a usage limit Claude gave no reset time for. */
+export const LIMIT_CHECK_MS = 5 * 60_000;
 /** FR-AUTO-050: the longest answer a user may give a waiting task. */
 export const ANSWER_MAX_CHARS = 4_000;
 /** FR-AUTO-050: one file per answered task in a run's folder, read and removed by the run. */

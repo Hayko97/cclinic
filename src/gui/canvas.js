@@ -248,7 +248,18 @@ const ROADMAP_STATUS_LABELS = { planned: "Planned", "in-progress": "In progress"
 /** FR-GUI-056: how long a roadmap's live run has been going. Its use shows as the plan limits (FR-GUI-083). */
 export function runProgress(roadmap) {
   if (roadmap.runStartedAt === null) return null;
-  return element("span", { className: "run-progress" }, timer(roadmap.runStartedAt, "Running for "));
+  const waiting = roadmap.run?.waiting ?? null;
+  return [
+    element("span", { className: "run-progress" }, timer(roadmap.runStartedAt, "Running for ")),
+    // FR-GUI-093: why a run that keeps going starts no agent now.
+    waiting === null
+      ? null
+      : element(
+          "span",
+          { className: "run-waiting", role: "status" },
+          `Waiting: ${waiting.reason}${waiting.until === null ? "" : ` Until ${new Date(waiting.until).toLocaleTimeString()}.`}`,
+        ),
+  ];
 }
 
 /** FR-GUI-067: the frame's title and actions, then its status, mode and progress, then its goal. */

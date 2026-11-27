@@ -4,10 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { takeRunAnswer } from "../../src/adapters/storage/run-store.js";
+import { saveRunAnswer, takeRunAnswer } from "../../src/adapters/storage/run-store.js";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import type { JobProcess } from "../../src/application/gui-jobs.js";
 import type { AgentSession, RunState, TaskRun } from "../../src/core/automation.js";
+import { UsageError } from "../../src/core/errors.js";
 import { makeTempFolder } from "../support/helpers.js";
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
@@ -348,5 +349,113 @@ describe("auto run attempts and questions in the GUI", () => {
     await notice.locator("button", { hasText: "Open #1" }).click();
     expect(await page.locator("#view-canvas").isVisible()).toBe(true);
     expect(await page.locator("#panel-title").textContent()).toBe("Task #1");
+  });
+});
+
+describe("QA: a run that keeps going, and the PM's answers, in the GUI", () => {
+  /** Rewrites the live run's run.json with a change, keeping the lock. */
+  function patchRun(folder: string, change: (state: Record<string, unknown>) => Record<string, unknown>): void {
+    const file = path.join(folder, "run.json");
+    writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)));
+  }
+
+  it("TC-GUI-152: the board says the run waits for the usage limit until 18:00, and a task in progress but not running in it isn't shown as worked on", async () => {
+    const root = project();
+    const store = openTaskStore(path.join(root, ".luseen"), "create");
+    store?.setStatus(2, "in-progress");
+    store?.close();
+    const until = new Date();
+    until.setHours(18, 0, 0, 0);
+    const folder = writeLiveRun(root, [taskRun(1, { status: "open", attempt: 0 }), taskRun(2, { status: "open" })]);
+    patchRun(folder, (state) => ({
+      ...state,
+      keepGoing: true,
+      waiting: {
+        reason: "Claude's usage limit is reached. The run goes on when it resets.",
+        until: until.toISOString(),
+      },
+    }));
+    const { page } = await open(root);
+    const frame = page.locator('[data-frame="roadmap-1"]');
+    await expect.poll(() => frame.locator(".run-waiting").textContent()).toContain("usage limit is reached");
+    const text = (await frame.locator(".run-waiting").textContent()) ?? "";
+    const shownTime = await page.evaluate((iso) => new Date(iso).toLocaleTimeString(), until.toISOString());
+    expect(text).toContain(`Until ${shownTime}`);
+    expect(shownTime).toMatch(/18|6:00/);
+    expect(await page.locator('[data-key="task-2"] .mode-ai').count()).toBe(0);
+    expect(await page.locator('[data-key="task-2"] .card-step').count()).toBe(0);
+    // The roadmap's panel says so too.
+    await frame.locator('[data-action="open-roadmap"]').click();
+    await expect.poll(() => page.locator("#panel-body .run-waiting").first().textContent()).toContain("usage limit");
+  });
+
+  it("QA FR-AUTO-059: a task the PM answered in a live run shows the PM's decision, and the user's answer reaches the run", async () => {
+    const root = project();
+    const folder = writeLiveRun(root, [
+      taskRun(1, {
+        status: "running",
+        attempt: 2,
+        answers: [{ question: "Which Stripe key?", answer: "Use a mock Stripe client", afterAttempt: 1, by: "pm" }],
+      }),
+    ]);
+    const { page } = await open(root);
+    await page.locator('[data-key="task-1"]').click();
+    const section = page.locator(".run-question");
+    await expect.poll(() => section.locator("h3").textContent()).toBe("Answered by the PM");
+    expect(await section.textContent()).toContain("The PM decided: Use a mock Stripe client");
+    await section.locator("textarea").fill("Use the team's test key");
+    await section.locator('button[type="submit"]').click();
+    await expect.poll(() => section.locator('[role="status"]').textContent()).toContain("Answer sent");
+    expect(await takeRunAnswer(folder, 1)).toBe("Use the team's test key");
+  });
+
+  it("QA FR-AUTO-059: answering a PM-answered task is refused once its run has ended", async () => {
+    const root = project();
+    const folder = writeLiveRun(root, [
+      taskRun(1, {
+        status: "waiting",
+        answers: [{ question: "Which Stripe key?", answer: "Use a mock", afterAttempt: 1, by: "pm" }],
+      }),
+      taskRun(2, {
+        status: "done",
+        answers: [{ question: "Which account?", answer: "Use a mock", afterAttempt: 1, by: "pm" }],
+      }),
+    ]);
+    // A task already done takes no more answers, since nothing would read them.
+    await expect(saveRunAnswer(root, RUN_ID, 2, "Mine")).rejects.toThrow(`Task 2 isn't waiting for your answer`);
+    await saveRunAnswer(root, RUN_ID, 1, "Mine");
+    expect(await takeRunAnswer(folder, 1)).toBe("Mine");
+    patchRun(folder, (state) => ({ ...state, finishedAt: new Date().toISOString(), outcome: "completed" }));
+    await expect(saveRunAnswer(root, RUN_ID, 1, "Mine")).rejects.toThrow(`Task 1 isn't waiting for your answer`);
+    // A user's answer replaces the PM's, so the task no longer takes another without being asked.
+    patchRun(folder, (state) => ({ ...state, finishedAt: null, outcome: null }));
+    const withUser = JSON.parse(readFileSync(path.join(folder, "run.json"), "utf8")) as RunState;
+    patchRun(folder, (state) => ({
+      ...state,
+      tasks: withUser.tasks.map((item) => ({
+        ...item,
+        answers: [...item.answers, { question: "Which Stripe key?", answer: "Mine", afterAttempt: 2 }],
+      })),
+    }));
+    await expect(saveRunAnswer(root, RUN_ID, 1, "Again")).rejects.toThrow(UsageError);
+  });
+
+  it("QA FR-GUI-093: a run.json saved before answers, waiting and taken-back tasks existed still shows on the board", async () => {
+    const root = project();
+    const folder = writeLiveRun(root, [taskRun(1, {}), taskRun(2, { status: "needs-you", question: "Which key?" })]);
+    patchRun(folder, (state) => {
+      const older = { ...state, tasks: (state.tasks as Record<string, unknown>[]).map((task) => ({ ...task })) };
+      for (const key of ["keepGoing", "waiting", "takenBack"]) Reflect.deleteProperty(older, key);
+      for (const task of older.tasks) Reflect.deleteProperty(task, "answers");
+      return older;
+    });
+    const { page } = await open(root);
+    await expect.poll(() => page.locator('[data-key="task-2"] .card-question').textContent()).toBe("Which key?");
+    expect(await page.locator('[data-frame="roadmap-1"] .run-waiting').count()).toBe(0);
+    await page.locator('[data-key="task-1"]').click();
+    expect(await page.locator("#panel-title").textContent()).toBe("Task #1");
+    expect(await page.locator(".run-question").count()).toBe(0);
+    await page.locator('[data-key="task-2"]').click();
+    await expect.poll(() => page.locator(".run-question h3").textContent()).toBe("Waiting for you");
   });
 });

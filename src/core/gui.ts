@@ -631,9 +631,10 @@ export function jobArgs(request: JobRequest): string[] {
     case "project-design":
       return [...projectDesignArgs(request.model, request.effort), "--json"];
     case "auto":
-      return ["auto", ...autoArgs(request.options), "--yes", "--json"];
+      // FR-GUI-093: a run from the GUI works until every task is done or the user presses Stop.
+      return ["auto", ...autoArgs(request.options), "--keep-going", "--yes", "--json"];
     case "auto-preview":
-      return ["auto", ...autoArgs(request.options), "--dry-run", "--json"];
+      return ["auto", ...autoArgs(request.options), "--keep-going", "--dry-run", "--json"];
     case "tasks-add":
       return [
         "tasks",

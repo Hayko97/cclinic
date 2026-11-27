@@ -199,10 +199,10 @@ describe("Run with AI through the API", () => {
     const reply = await postJob(gui, { command: "auto", options: { roadmap: 1, developers: 2 } });
     expect(reply.status).toBe(200);
     expect(JSON.parse(reply.body)).toEqual({ plan: PLAN });
-    expect(jobs.started).toEqual([["auto", "--roadmap=1", "--developers=2", "--dry-run", "--json"]]);
+    expect(jobs.started).toEqual([["auto", "--roadmap=1", "--developers=2", "--keep-going", "--dry-run", "--json"]]);
   });
 
-  it("TC-GUI-038: a confirmed run starts luseen auto with the form's options and --yes --json", async () => {
+  it("TC-GUI-038, TC-GUI-151: a confirmed run starts luseen auto with the form's options, --keep-going and --yes --json", async () => {
     const jobs = scriptedJobs(PLAN);
     const gui = await startScripted(makeTempFolder(), jobs);
     const options = { roadmap: 1, developers: 2, model: "haiku", effort: "low", timeoutMinutes: 10 };
@@ -215,6 +215,7 @@ describe("Run with AI through the API", () => {
         "--model=haiku",
         "--effort=low",
         "--timeout-minutes=10",
+        "--keep-going",
         "--yes",
         "--json",
       ],
@@ -237,7 +238,9 @@ describe("Run with AI through the API", () => {
     expect(jobs.started).toEqual([]);
     const options = { roadmap: 1, developers: 2, maxAttempts: 3 };
     expect((await postJob(gui, { command: "auto", confirmed: true, options })).status).toBe(201);
-    expect(jobs.started).toEqual([["auto", "--roadmap=1", "--developers=2", "--max-attempts=3", "--yes", "--json"]]);
+    expect(jobs.started).toEqual([
+      ["auto", "--roadmap=1", "--developers=2", "--max-attempts=3", "--keep-going", "--yes", "--json"],
+    ]);
   });
 
   it("FR-GUI-027: values the CLI would refuse are refused in the CLI's words, and nothing starts", async () => {

@@ -1,5 +1,5 @@
 /** The automated run's decisions, with fake agents, Git and task list. Real Git is in automation.test.ts. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   runAutomation,
   type AgentCall,
@@ -12,12 +12,13 @@ import type { Task, TaskStatus } from "../../src/core/tasks.js";
 
 const TIME = "2026-11-09T08:00:00.000Z";
 
-type Stage = "spec" | "spec-review" | "implement" | "qa" | "review" | "diagnosis" | "missing-work";
+type Stage = "spec" | "spec-review" | "implement" | "qa" | "review" | "diagnosis" | "missing-work" | "pm-answer";
 
 function stageOf(call: AgentCall): Stage {
   if (call.role === "qa") return "qa";
   if (call.role === "diagnosis") return "diagnosis";
   if (call.role === "pm") {
+    if (call.prompt.includes("in the user's place. You only read")) return "pm-answer";
     if (call.prompt.includes("reviewing a spec change")) return "spec-review";
     return call.prompt.includes("missing") ? "missing-work" : "review";
   }
@@ -53,6 +54,8 @@ const DEFAULT_OUTPUT: Record<Stage, unknown> = {
     spec: null,
     role: "devops",
   },
+  // Without a valid answer, the PM leaves the question to the user, as before FR-AUTO-059.
+  "pm-answer": null,
 };
 
 const QA_FAIL = { output: { result: "fail", failures: [{ testCase: "TC-X-1", output: "no" }], summary: "bad" } };
@@ -64,6 +67,8 @@ interface FakeOptions {
   readonly cost?: number;
   readonly signal?: AbortSignal;
   readonly answers?: Map<number, string>;
+  /** FR-AUTO-057: tasks with an open workflow change. */
+  readonly openChanges?: ReadonlySet<number>;
 }
 
 function fake(options: FakeOptions) {
@@ -146,6 +151,7 @@ function fake(options: FakeOptions) {
         tasks.set(id, added);
         return added;
       },
+      hasOpenChange: (id) => Promise.resolve(options.openChanges?.has(id) === true),
       addDependency: (taskId, dependsOnId) => {
         const found = tasks.get(taskId);
         if (found === undefined || tasks.get(dependsOnId)?.dependsOn.includes(taskId) === true) {
@@ -785,6 +791,7 @@ describe("failed attempts, diagnoses and the user", () => {
     const { tasks, byId, calls } = await run(
       {
         tasks: [task(1), { ...task(2), status: "in-progress" }],
+        openChanges: new Set([2]),
         respond: {
           qa: failingQa(1),
           diagnosis: () => ({ output: diagnosis("dependency") }),
@@ -979,5 +986,534 @@ describe("failed attempts, diagnoses and the user", () => {
     expect(next.indexOf("## First step")).toBeLessThan(next.indexOf("## Stage: spec"));
     expect(byId(1)?.attempts[0]?.diagnosis).toMatchObject({ cause: "tests", fix });
     expect(byId(1)).toMatchObject({ status: "done", attempt: 2 });
+  });
+});
+
+/** Starts a run whose task list and clock the test can change while it goes, and stops it on request. */
+function startRun(options: FakeOptions, extra: Partial<RunState> = {}, now?: () => Date) {
+  const controller = new AbortController();
+  const harness = fake({ ...options, signal: controller.signal });
+  const ports = now === undefined ? harness.ports : { ...harness.ports, now };
+  const withContexts = new Map(options.tasks.map((item) => [item.id, CONTEXT]));
+  const done = runAutomation(
+    { state: initial(options.tasks, extra), contexts: withContexts, doneBefore: new Set() },
+    ports,
+  );
+  return {
+    ...harness,
+    done,
+    stop: () => {
+      controller.abort();
+    },
+  };
+}
+
+const latestState = (states: readonly RunState[]) => states.at(-1);
+
+describe("stale tasks, the PM's answers and --keep-going", () => {
+  it("TC-AUTO-102: a task set in progress during the run with no workflow change still starts and is done", async () => {
+    const { byId, statuses } = await run({ tasks: [task(1), { ...task(2), status: "in-progress" }, task(3, [2])] });
+    expect(byId(2)?.status).toBe("done");
+    expect(byId(3)?.status).toBe("done");
+    expect(statuses.filter(([id]) => id === 2).at(-1)).toEqual([2, "done"]);
+  });
+
+  it("TC-AUTO-102: a task set in progress with an open workflow change is skipped, keeps its status, and so do its dependants", async () => {
+    const { byId, tasks, calls, statuses } = await run({
+      tasks: [task(1), { ...task(2), status: "in-progress" }, task(3, [2])],
+      openChanges: new Set([2]),
+    });
+    // The run never sets task 2's status, and leaves no task it set in progress.
+    expect(statuses.filter(([id]) => id === 2)).toEqual([]);
+    expect([...tasks.values()].filter((item) => item.id !== 2 && item.status === "in-progress")).toEqual([]);
+    expect(byId(2)?.status).toBe("skipped");
+    expect(byId(3)?.status).toBe("skipped");
+    expect(tasks.get(2)?.status).toBe("in-progress");
+    expect(calls.some((call) => taskOf(call) === 2)).toBe(false);
+    expect(byId(1)?.status).toBe("done");
+  });
+
+  it("TC-AUTO-105: at the attempt limit the PM answers in the user's place, and the next attempt acts on it", async () => {
+    const question = "Which Stripe account?";
+    const answer = "Use a mock Stripe client";
+    const { byId, calls, state } = await run(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: (call) => (taskOf(call) === 1 && call.attempt === 1 ? QA_FAIL : {}),
+          diagnosis: () => ({ output: diagnosis("needs-user", { question }) }),
+          "pm-answer": () => ({ output: { answer } }),
+        },
+      },
+      { maxAttempts: 1 },
+    );
+    const next = calls.find((call) => taskOf(call) === 1 && call.attempt === 2 && call.stage === "spec");
+    expect(next?.prompt).toContain(answer);
+    expect(byId(1)).toMatchObject({ status: "done", attempt: 2, question: null });
+    expect(byId(1)?.answers).toEqual([{ question, answer, afterAttempt: 1, by: "pm" }]);
+    expect(state.outcome).toBe("completed");
+    expect(renderReport(state)).toContain("## Answered by the PM");
+  });
+
+  it("TC-AUTO-106: a PM that never gives a valid answer leaves the question to the user after 3 tries", async () => {
+    const question = "Which Stripe account?";
+    const { byId, calls, state } = await run(
+      {
+        tasks: [task(1)],
+        respond: { qa: failingQa(1), diagnosis: () => ({ output: diagnosis("needs-user", { question }) }) },
+      },
+      { maxAttempts: 1 },
+    );
+    expect(calls.filter((call) => call.stage === "pm-answer")).toHaveLength(3);
+    expect(byId(1)).toMatchObject({ status: "needs-you", question });
+    expect(state.outcome).toBe("needs-you");
+  });
+
+  it("TC-AUTO-107: the user's answer, given while the PM's is in force, replaces it at the next attempt", async () => {
+    const answers = new Map<number, string>();
+    const { calls } = await run(
+      {
+        tasks: [task(1)],
+        answers,
+        respond: {
+          qa: (call) => {
+            if (taskOf(call) !== 1 || call.attempt > 2) return {};
+            // The user answers while the attempt after the PM's answer is going.
+            if (call.attempt === 2) answers.set(1, "Use the team's test account");
+            return QA_FAIL;
+          },
+          diagnosis: () => ({ output: diagnosis("needs-user", { question: "Which account?" }) }),
+          "pm-answer": () => ({ output: { answer: "Use a mock" } }),
+        },
+      },
+      { maxAttempts: 1 },
+    );
+    const third = calls.find((call) => taskOf(call) === 1 && call.attempt === 3 && call.stage === "spec");
+    expect(third?.prompt).toContain("Use the team's test account");
+    expect(third?.prompt).not.toContain("Use a mock");
+  });
+
+  it("TC-AUTO-108: after 3 PM answers whose attempts all fail, the task needs the user", async () => {
+    const { byId, calls } = await run(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: failingQa(1),
+          diagnosis: () => ({ output: diagnosis("needs-user", { question: "Which account?" }) }),
+          "pm-answer": (_call, count) => ({ output: { answer: `Answer ${count}` } }),
+        },
+      },
+      { maxAttempts: 1 },
+    );
+    expect(calls.filter((call) => call.stage === "pm-answer")).toHaveLength(3);
+    expect(byId(1)).toMatchObject({ status: "needs-you", attempt: 4 });
+  });
+
+  it("TC-AUTO-109: --keep-going waits instead of ending, starts a task added meanwhile, then retries the blocked one", async () => {
+    const luseen = diagnosis("permissions", { isCausedByLuseen: true });
+    const harness = startRun(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: (call) => (taskOf(call) === 1 && call.attempt <= 3 ? QA_FAIL : {}),
+          diagnosis: () => ({ output: luseen }),
+        },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    harness.tasks.set(4, task(4));
+    const state = await harness.done;
+    expect(state.tasks.find((run) => run.taskId === 4)?.status).toBe("done");
+    const retried = harness.calls.find((call) => taskOf(call) === 1 && call.attempt === 4);
+    expect(retried).toBeDefined();
+    expect(harness.events.indexOf("merged 4")).toBeLessThan(
+      harness.events.indexOf("start 1 spec", harness.events.indexOf("merged 4")),
+    );
+    expect(state.outcome).toBe("completed");
+  });
+
+  it("TC-AUTO-110: --keep-going ends completed when every task is done", async () => {
+    const { state } = await run({ tasks: [task(1), task(2, [1])] }, { keepGoing: true });
+    expect(state.outcome).toBe("completed");
+    expect(state.waiting ?? null).toBeNull();
+  });
+
+  it("TC-AUTO-111: --keep-going with nothing that can go on starts no agent, says why, and ends interrupted when stopped", async () => {
+    const harness = startRun(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: failingQa(1),
+          diagnosis: () => ({ output: diagnosis("permissions", { isCausedByLuseen: true }) }),
+        },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting).not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("Checking again");
+    });
+    const callsWhileWaiting = harness.calls.length;
+    await delay(30);
+    expect(harness.calls.length).toBe(callsWhileWaiting);
+    harness.stop();
+    const state = await harness.done;
+    expect(state.outcome).toBe("interrupted");
+  });
+
+  it("TC-AUTO-112: --keep-going waits for a usage limit to reset, then goes on to completed", async () => {
+    let nowMs = Date.parse(TIME);
+    const resetsAt = new Date(nowMs + 3 * 60_000).toISOString();
+    const harness = startRun(
+      {
+        tasks: [task(1), task(2)],
+        respond: {
+          spec: (call, count) =>
+            taskOf(call) === 1 && count === 1 ? new AgentCallError("limit", 0, { isUsageLimit: true, resetsAt }) : {},
+        },
+      },
+      { keepGoing: true, developers: 1 },
+      () => new Date(nowMs),
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.until).toBe(resetsAt);
+    });
+    expect(latestState(harness.states)?.waiting?.reason).toContain("usage limit");
+    const callsWhileWaiting = harness.calls.length;
+    await delay(20);
+    expect(harness.calls.length).toBe(callsWhileWaiting);
+    nowMs += 4 * 60_000;
+    const state = await harness.done;
+    expect(state.outcome).toBe("completed");
+    expect(state.tasks.every((run) => run.status === "done")).toBe(true);
+  });
+});
+
+describe("QA: --keep-going edge cases", () => {
+  /** A run whose pauses are counted, and whose clock and pause the test can replace. */
+  function counted(options: FakeOptions, extra: Partial<RunState>, pause?: () => Promise<void>, now?: () => Date) {
+    const controller = new AbortController();
+    const harness = fake({ ...options, signal: controller.signal });
+    let pauses = 0;
+    let reads = 0;
+    const ports = {
+      ...harness.ports,
+      pause: async (ms: number) => {
+        pauses += 1;
+        await (pause === undefined ? harness.ports.pause(ms) : pause());
+      },
+      tasks: {
+        ...harness.ports.tasks,
+        listRoadmap: () => {
+          reads += 1;
+          return harness.ports.tasks.listRoadmap();
+        },
+      },
+      ...(now === undefined ? {} : { now }),
+    };
+    const withContexts = new Map(options.tasks.map((item) => [item.id, CONTEXT]));
+    const done = runAutomation(
+      { state: initial(options.tasks, extra), contexts: withContexts, doneBefore: new Set() },
+      ports,
+    );
+    return {
+      ...harness,
+      done,
+      pauses: () => pauses,
+      reads: () => reads,
+      stop: () => {
+        controller.abort();
+      },
+    };
+  }
+  const blockedByLuseen = {
+    qa: failingQa(1),
+    diagnosis: () => ({ output: diagnosis("permissions", { isCausedByLuseen: true }) }),
+  };
+
+  it("QA FR-AUTO-060: a run with nothing to do pauses between every check of the roadmap, never looping without one", async () => {
+    const harness = counted({ tasks: [task(1)], respond: blockedByLuseen }, { keepGoing: true });
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    await delay(50);
+    harness.stop();
+    await harness.done;
+    expect(harness.reads()).toBeGreaterThan(2);
+    // Each check reads the roadmap once and pauses once; a tight loop would read it far more often.
+    expect(harness.reads()).toBeLessThanOrEqual(harness.pauses() + 2);
+  });
+
+  it("QA FR-AUTO-060: a skipped task that keeps being skipped doesn't make the run loop without pausing", async () => {
+    // Task 2 is set in progress by someone working on it by hand; task 1 keeps failing as a luseen problem.
+    const harness = counted(
+      {
+        tasks: [task(1), { ...task(2), status: "in-progress" }],
+        openChanges: new Set([2]),
+        respond: blockedByLuseen,
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting).toBeTruthy();
+    });
+    await delay(50);
+    harness.stop();
+    await harness.done;
+    expect(harness.reads()).toBeLessThanOrEqual(harness.pauses() + 2);
+  });
+
+  it("QA FR-AUTO-031, FR-AUTO-060: Stop while the run waits ends it at once, even when the pause would last a minute", async () => {
+    const never = () => new Promise<void>(() => undefined);
+    const harness = counted({ tasks: [task(1)], respond: blockedByLuseen }, { keepGoing: true, developers: 1 }, never);
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("Checking again");
+    });
+    harness.stop();
+    const state = await harness.done;
+    expect(state.outcome).toBe("interrupted");
+    expect(state.waiting ?? null).toBeNull();
+  });
+
+  it("QA FR-AUTO-060: a blocked task isn't retried while nothing changes, and is once its description changes", async () => {
+    const harness = counted(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: (call) => (taskOf(call) === 1 && call.attempt <= 3 ? QA_FAIL : {}),
+          diagnosis: () => ({ output: diagnosis("permissions", { isCausedByLuseen: true }) }),
+        },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    const pausesBefore = harness.pauses();
+    await delay(40);
+    expect(harness.pauses()).toBeGreaterThan(pausesBefore + 2);
+    expect(harness.calls.some((call) => taskOf(call) === 1 && call.attempt === 4)).toBe(false);
+    const found = harness.tasks.get(1);
+    if (found !== undefined) harness.tasks.set(1, { ...found, description: "Clearer now" });
+    const state = await harness.done;
+    expect(harness.calls.some((call) => taskOf(call) === 1 && call.attempt === 4)).toBe(true);
+    expect(state.outcome).toBe("completed");
+  });
+
+  it("QA FR-AUTO-060: a task added while the run waits that depends on the blocked task doesn't start", async () => {
+    const harness = counted({ tasks: [task(1)], respond: blockedByLuseen }, { keepGoing: true });
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    harness.tasks.set(5, task(5, [1]));
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.tasks.some((run) => run.taskId === 5)).toBe(true);
+    });
+    await delay(30);
+    harness.stop();
+    const state = await harness.done;
+    expect(harness.calls.some((call) => taskOf(call) === 5)).toBe(false);
+    expect(state.outcome).toBe("interrupted");
+  });
+
+  it("QA FR-AUTO-061: a usage limit with no reset time waits 5 minutes, starting no agent, then goes on", async () => {
+    let nowMs = Date.parse(TIME);
+    const harness = counted(
+      {
+        tasks: [task(1), task(2)],
+        respond: {
+          spec: (call, count) =>
+            taskOf(call) === 1 && count === 1 ? new AgentCallError("limit", 0, { isUsageLimit: true }) : {},
+        },
+      },
+      { keepGoing: true, developers: 1 },
+      undefined,
+      () => new Date(nowMs),
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.until).toBe(new Date(Date.parse(TIME) + 5 * 60_000).toISOString());
+    });
+    expect(latestState(harness.states)?.waiting?.reason).toContain("usage limit");
+    const callsWhileWaiting = harness.calls.length;
+    await delay(30);
+    expect(harness.calls.length).toBe(callsWhileWaiting);
+    nowMs += 5 * 60_000;
+    const state = await harness.done;
+    expect(state.outcome).toBe("completed");
+    expect(state.waiting ?? null).toBeNull();
+  });
+
+  it("QA FR-AUTO-061: Stop while waiting for a usage limit ends the run interrupted", async () => {
+    const harness = counted(
+      {
+        tasks: [task(1)],
+        respond: {
+          spec: (_call, count) => (count === 1 ? new AgentCallError("limit", 0, { isUsageLimit: true }) : {}),
+        },
+      },
+      { keepGoing: true, developers: 1 },
+      () => new Promise<void>(() => undefined),
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("usage limit");
+    });
+    harness.stop();
+    const state = await harness.done;
+    expect(state.outcome).toBe("interrupted");
+    expect(state.tasks[0]?.status).toBe("open");
+  });
+
+  it("QA FR-AUTO-057, FR-AUTO-060: a task skipped because someone works on it by hand is never set open or run after another merge", async () => {
+    // Task 2 was open when the run began, then someone started a change for it by hand.
+    const harness = counted(
+      {
+        tasks: [task(1), { ...task(2), status: "in-progress" }],
+        openChanges: new Set([2]),
+        respond: { implement: async (call) => (taskOf(call) === 1 ? (await delay(20), {}) : {}) },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(harness.tasks.get(1)?.status).toBe("done");
+    });
+    await delay(40);
+    harness.stop();
+    await harness.done;
+    expect(harness.statuses.filter(([id]) => id === 2)).toEqual([]);
+    expect(harness.calls.some((call) => taskOf(call) === 2)).toBe(false);
+    expect(harness.tasks.get(2)?.status).toBe("in-progress");
+  });
+
+  it("QA FR-AUTO-060: a task done in this run and reopened in the task list is taken in again", async () => {
+    const harness = counted({ tasks: [task(1), task(2)], respond: blockedByLuseen }, { keepGoing: true });
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    const reopened = harness.tasks.get(2);
+    if (reopened !== undefined) harness.tasks.set(2, { ...reopened, status: "open", description: "Do it again" });
+    await vi
+      .waitFor(
+        () => {
+          expect(harness.calls.filter((call) => taskOf(call) === 2 && call.stage === "spec").length).toBe(2);
+        },
+        { timeout: 500 },
+      )
+      .catch(() => undefined);
+    harness.stop();
+    await harness.done;
+    expect(harness.calls.filter((call) => taskOf(call) === 2 && call.stage === "spec").length).toBe(2);
+  });
+});
+
+describe("review run 1: --keep-going respects the task list", () => {
+  it("TC-AUTO-114: a task blocked in the run and then done by hand is never reopened or redone, even after another task merges", async () => {
+    const harness = startRun(
+      {
+        tasks: [task(1), task(2, [9]), task(9)],
+        respond: {
+          qa: (call) => (taskOf(call) === 1 ? QA_FAIL : {}),
+          diagnosis: () => ({ output: diagnosis("permissions", { isCausedByLuseen: true }) }),
+          spec: async (call) => (taskOf(call) === 9 ? (await delay(400), {}) : {}),
+        },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(harness.statuses).toContainEqual([1, "blocked"]);
+    });
+    const found = harness.tasks.get(1);
+    if (found !== undefined) harness.tasks.set(1, { ...found, status: "done" });
+    const state = await harness.done;
+    const blockedAt = harness.statuses.findIndex(([id, status]) => id === 1 && status === "blocked");
+    expect(harness.statuses.slice(blockedAt + 1).filter(([id]) => id === 1)).toEqual([]);
+    expect(harness.calls.filter((call) => taskOf(call) === 1 && call.stage === "spec")).toHaveLength(3);
+    expect(state.tasks.find((run) => run.taskId === 1)).toMatchObject({ status: "done" });
+    expect(state.outcome).toBe("completed");
+  });
+
+  it("TC-AUTO-115: a usage limit whose reset time is already past still waits before any agent starts again", async () => {
+    let nowMs = Date.parse(TIME);
+    const past = new Date(nowMs - 60_000).toISOString();
+    const harness = startRun(
+      {
+        tasks: [task(1)],
+        respond: {
+          spec: (_call, count) =>
+            count === 1 ? new AgentCallError("limit", 0, { isUsageLimit: true, resetsAt: past }) : {},
+        },
+      },
+      { keepGoing: true },
+      () => new Date(nowMs),
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("usage limit");
+    });
+    expect(latestState(harness.states)?.waiting?.until).toBe(new Date(nowMs + 5 * 60_000).toISOString());
+    const calls = harness.calls.length;
+    await delay(20);
+    expect(harness.calls.length).toBe(calls);
+    nowMs += 6 * 60_000;
+    expect((await harness.done).outcome).toBe("completed");
+  });
+});
+
+describe("QA run 3: tasks changed by hand during a run", () => {
+  it("QA FR-AUTO-057: a task left in progress with no workflow change that joins while the run waits is set open, listed as taken back, and run", async () => {
+    const harness = startRun(
+      {
+        tasks: [task(1)],
+        respond: {
+          qa: failingQa(1),
+          diagnosis: () => ({ output: diagnosis("permissions", { isCausedByLuseen: true }) }),
+        },
+      },
+      { keepGoing: true },
+    );
+    await vi.waitFor(() => {
+      expect(latestState(harness.states)?.waiting?.reason).toContain("#1 is blocked");
+    });
+    harness.tasks.set(7, { ...task(7), status: "in-progress" });
+    await vi.waitFor(() => {
+      expect(harness.tasks.get(7)?.status).toBe("done");
+    });
+    harness.stop();
+    const state = await harness.done;
+    expect(harness.statuses.filter(([id]) => id === 7)[0]).toEqual([7, "open"]);
+    expect(state.takenBack).toEqual([{ taskId: 7, title: "T7" }]);
+    expect(state.tasks.find((run) => run.taskId === 7)?.status).toBe("done");
+  });
+
+  it("QA FR-AUTO-060: a task done by hand before the run starts it is counted done, starts no agent, and its dependant goes on", async () => {
+    const shared: { tasks?: Map<number, Task> } = {};
+    const harness = startRun(
+      {
+        tasks: [task(1), task(2), task(3, [2])],
+        respond: {
+          spec: async (call) => {
+            if (taskOf(call) === 1) {
+              // Someone finishes task 2 by hand while task 1 runs and task 2 waits for a free developer.
+              const found = shared.tasks?.get(2);
+              if (found !== undefined) shared.tasks?.set(2, { ...found, status: "done" });
+              await delay(10);
+            }
+            return {};
+          },
+        },
+      },
+      { developers: 1 },
+    );
+    shared.tasks = harness.tasks;
+    const state = await harness.done;
+    const { calls } = harness;
+    const byId = (id: number) => state.tasks.find((item) => item.taskId === id);
+    expect(calls.some((call) => taskOf(call) === 2)).toBe(false);
+    expect(byId(2)?.status).toBe("done");
+    expect(byId(3)?.status).toBe("done");
+    expect(state.outcome).toBe("completed");
   });
 });

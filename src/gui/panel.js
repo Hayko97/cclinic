@@ -753,10 +753,21 @@ async function sendRunAnswer(task, key) {
  * answer; once the run has ended, Continue takes it.
  */
 function runQuestion(task) {
-  if (task.run?.status !== "needs-you" || task.run.question === null) return null;
+  const isAsking = task.run?.status === "needs-you" && task.run.question !== null;
+  // FR-AUTO-059: the PM answered in the user's place; the user may still answer, while the run goes on.
+  const pmAnswer =
+    !isAsking && task.run?.isLive === true && task.run.status !== "done" ? (task.run.pmAnswer ?? null) : null;
+  if (!isAsking && pmAnswer === null) return null;
   // A later question, after another attempt, gets its own answer.
   const key = `${task.run.runId}/${task.id}/${task.run.attempt}`;
-  const heading = [element("h3", {}, "Waiting for you"), element("p", { className: "question" }, task.run.question)];
+  const heading = isAsking
+    ? [element("h3", {}, "Waiting for you"), element("p", { className: "question" }, task.run.question)]
+    : [
+        element("h3", {}, "Answered by the PM"),
+        element("p", { className: "question" }, pmAnswer.question),
+        element("p", {}, `The PM decided: ${pmAnswer.answer}`),
+        element("p", { className: "muted" }, "Answer it yourself to use your answer from the next attempt."),
+      ];
   if (state.sentAnswers.has(key))
     return element(
       "section",

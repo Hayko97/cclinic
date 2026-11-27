@@ -27,6 +27,7 @@ import {
 } from "../adapters/storage/run-store.js";
 import { relativeDocsPath } from "../adapters/storage/skill-installer.js";
 import { openTaskStore, type TaskStore } from "../adapters/storage/task-store.js";
+import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
 import { runAutomation, type AgentCall, type AutomationPorts, type RunTaskInput } from "../application/automation.js";
 import {
   agentTools,
@@ -53,6 +54,7 @@ import { AgentCallError, CancelledError, UncommittedProjectError, UsageError } f
 import { describeProjectCommit } from "../core/project-commit.js";
 import type { Effort, ModelChoice } from "../core/models.js";
 import type { Roadmap, RoadmapOverview, Task } from "../core/tasks.js";
+import { isOpenChange } from "../core/workflow.js";
 import { requireClaudeCli } from "./agent-checks.js";
 import type { CommandContext } from "./command-context.js";
 import { resolveModelAndEffort } from "./generate-command.js";
@@ -74,6 +76,24 @@ export interface AutoOptions {
   readonly dryRun?: boolean;
   /** FR-AUTO-043: commit the project first, without asking, when it isn't committed. */
   readonly commit?: boolean;
+  /** FR-AUTO-060: work until every task is done or the user stops the run. */
+  readonly keepGoing?: boolean;
+}
+
+interface WorkedOnTasks {
+  /** FR-AUTO-057: whether someone works on the task by hand, through an open workflow change. */
+  readonly isWorkedOn: (taskId: number) => boolean;
+  /** Workflow states that couldn't be read. With any, every task in progress counts as worked on. */
+  readonly problems: readonly string[];
+}
+
+/** FR-AUTO-057: the tasks someone works on by hand. A state that can't be read never lets the run take a task. */
+async function readWorkedOnTasks(target: string): Promise<WorkedOnTasks> {
+  const { states, problems } = await openWorkflowStore(target).listReadable();
+  const ids = new Set(
+    states.filter((state) => isOpenChange(state) && state.taskId !== null).map((state) => state.taskId as number),
+  );
+  return { isWorkedOn: (taskId) => problems.length > 0 || ids.has(taskId), problems };
 }
 
 /** FR-AUTO-003: skills with no SKILL.md in the project, which committing can't fix. */
@@ -140,12 +160,16 @@ async function commitIfAsked(
   if (remaining !== undefined) throw new UsageError(`${remaining} Committing the project didn't fix it.`);
 }
 
-function tasksToRun(roadmap: Roadmap): number {
-  return selectRoadmapTasks(roadmap).selected.length;
+function tasksToRun(roadmap: Roadmap, isWorkedOn: (taskId: number) => boolean): number {
+  return selectRoadmapTasks(roadmap, isWorkedOn).selected.length;
 }
 
 /** FR-AUTO-034 */
-async function chooseRoadmap(given: number | undefined, overview: RoadmapOverview): Promise<Roadmap> {
+async function chooseRoadmap(
+  given: number | undefined,
+  overview: RoadmapOverview,
+  isWorkedOn: (taskId: number) => boolean,
+): Promise<Roadmap> {
   if (given !== undefined) {
     const found = overview.roadmaps.find((roadmap) => roadmap.id === given);
     if (found === undefined)
@@ -165,7 +189,7 @@ async function chooseRoadmap(given: number | undefined, overview: RoadmapOvervie
     "Which roadmap should the agents run?",
     overview.roadmaps.map((roadmap) => ({
       value: roadmap.id,
-      name: `#${roadmap.id} ${roadmap.title} [${roadmap.status}] - ${tasksToRun(roadmap)} tasks to run`,
+      name: `#${roadmap.id} ${roadmap.title} [${roadmap.status}] - ${tasksToRun(roadmap, isWorkedOn)} tasks to run`,
     })),
   );
   return overview.roadmaps.find((roadmap) => roadmap.id === id) ?? (overview.roadmaps[0] as Roadmap);
@@ -293,6 +317,7 @@ function taskList(target: string, roadmapId: number): AutomationPorts["tasks"] {
         store.close();
       }
     },
+    hasOpenChange: async (id) => (await readWorkedOnTasks(target)).isWorkedOn(id),
     addDependency: (taskId, dependsOnId) => {
       const store = requireStore();
       try {
@@ -346,8 +371,14 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
   const allTasks = store?.listTasks(true) ?? [];
   store?.close();
 
-  const roadmap = await chooseRoadmap(options.roadmap, overview);
-  const { selected, inProgress } = selectRoadmapTasks(roadmap);
+  const worked = await readWorkedOnTasks(target);
+  if (worked.problems.length > 0) {
+    context.reporter.notice(
+      `Tasks in progress are left alone, since luseen couldn't read every workflow change: ${worked.problems.join("; ")}`,
+    );
+  }
+  const roadmap = await chooseRoadmap(options.roadmap, overview, worked.isWorkedOn);
+  const { selected, inProgress, takenBack } = selectRoadmapTasks(roadmap, worked.isWorkedOn);
   if (selected.length === 0) {
     throw new UsageError(`Roadmap ${roadmap.id} has no open or blocked tasks to run.`);
   }
@@ -376,6 +407,8 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
     developers: options.developers,
     earlierRuns,
     maxAttempts: options.maxAttempts ?? AUTO_LIMITS.attempts.default,
+    takenBack,
+    keepGoing: options.keepGoing === true,
   });
   if (options.dryRun === true) {
     // The model and reasoning are checked as the run checks them, but no menu opens.
@@ -443,6 +476,9 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
         await takeEarlierAnswers(target, new Set(runnable.map((task) => task.id))),
       ),
       skippedInProgress: inProgress.map((task) => ({ taskId: task.id, title: task.title })),
+      takenBack: takenBack.map((task) => ({ taskId: task.id, title: task.title })),
+      keepGoing: options.keepGoing === true,
+      waiting: null,
       earlierRuns: earlierRuns.map((run) => ({ ...run, result: "waiting", reason: null })),
     };
     context.reporter.info(`Started run ${runId} on branch ${runBranch}. Progress is in ${folder}.`);
@@ -459,8 +495,17 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
       takeAnswer: (taskId) => takeRunAnswer(folder, taskId),
       pause: (ms) =>
         new Promise((resolve) => {
-          // Unreferenced, so a pause left waiting doesn't keep the process alive after the run.
-          setTimeout(resolve, ms).unref();
+          // Referenced, so a --keep-going run waiting with no agent running keeps the process alive (FR-AUTO-060);
+          // cleared when the run is stopped, so a stopped run exits at once.
+          const onAbort = (): void => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            context.signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          context.signal.addEventListener("abort", onAbort, { once: true });
         }),
       saveState: files.saveState,
       saveLog: files.saveLog,
@@ -468,6 +513,8 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
       signal: context.signal,
       docsPath: relativeDocsPath(target, paths.out),
     };
+    // FR-AUTO-057: nobody works on them, so the run takes them back as open.
+    for (const task of takenBack) ports.tasks.setStatus(task.id, "open");
     try {
       state = await runAutomation(
         {

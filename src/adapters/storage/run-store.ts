@@ -8,6 +8,7 @@ import {
   type AgentSession,
   type RunFiles,
   type RunState,
+  type TaskRun,
   type UserAnswer,
 } from "../../core/automation.js";
 import {
@@ -114,11 +115,14 @@ export async function takeEarlierAnswers(
     // A run whose state can't be read has no questions to take answers for.
     const state = await readRunState(target, id).catch(() => undefined);
     for (const run of state?.tasks ?? []) {
-      if (run.status !== "needs-you" || !taskIds.has(run.taskId)) continue;
+      // FR-AUTO-059: an answer to a question the PM answered, sent before the run ended, is taken too.
+      const pmAnswer = (run as Partial<TaskRun>).answers?.at(-1);
+      const isPmAnswered = pmAnswer?.by === "pm" && run.status !== "done";
+      if ((run.status !== "needs-you" && !isPmAnswered) || !taskIds.has(run.taskId)) continue;
       // An older answer is taken too, and dropped, so a later Continue never gives it to a newer question (QA run 4, DEF-5).
       const answer = await takeRunAnswer(runFolder(target, id), run.taskId);
       if (answer !== undefined && !answers.has(run.taskId)) {
-        answers.set(run.taskId, { question: run.question ?? "", answer, afterAttempt: 0 });
+        answers.set(run.taskId, { question: run.question ?? pmAnswer?.question ?? "", answer, afterAttempt: 0 });
       }
     }
   }
@@ -264,7 +268,14 @@ function answerFile(folder: string, taskId: number): string {
 export async function saveRunAnswer(target: string, runId: string, taskId: number, answer: string): Promise<void> {
   const state = RUN_ID_PATTERN.test(runId) ? await readRunState(target, runId) : undefined;
   if (state === undefined) throw new UsageError(`Automated run ${runId} doesn't exist.`);
-  if (!state.tasks.some((task) => task.taskId === taskId && task.status === "needs-you")) {
+  // FR-AUTO-059: a task the PM answered in the user's place may be answered by the user too, while its run goes on.
+  const isAnswerable = (task: RunState["tasks"][number]): boolean =>
+    // Read loosely, since runs saved before answers existed have none.
+    task.status === "needs-you" ||
+    (state.finishedAt === null &&
+      task.status !== "done" &&
+      (task as Partial<RunState["tasks"][number]>).answers?.at(-1)?.by === "pm");
+  if (!state.tasks.some((task) => task.taskId === taskId && isAnswerable(task))) {
     throw new UsageError(`Task ${taskId} isn't waiting for your answer in run ${runId}.`);
   }
   const text = answer.trim();

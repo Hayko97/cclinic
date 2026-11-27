@@ -26,6 +26,10 @@ import {
   renderReport,
   runOrder,
   selectRoadmapTasks,
+  pickEarlierRuns,
+  broughtInRunOf,
+  bringInMessage,
+  answersInForce,
   type AttemptRecord,
   type Diagnosis,
   type FailedStep,
@@ -111,6 +115,7 @@ describe("choosing and ordering tasks", () => {
   it("TC-AUTO-001: open and blocked tasks run; done ones don't; in-progress ones are left alone", () => {
     const { selected, inProgress } = selectRoadmapTasks(
       roadmap([task(1), task(2, [], "blocked"), task(3, [], "done"), task(4, [], "in-progress")]),
+      (id) => id === 4,
     );
     expect(selected.map((item) => item.id)).toEqual([1, 2]);
     expect(inProgress.map((item) => item.id)).toEqual([4]);
@@ -124,6 +129,7 @@ describe("choosing and ordering tasks", () => {
     ];
     const { selected } = selectRoadmapTasks(
       buildRoadmap(record, milestones, [task(1, [], "open", 1), task(5, [], "open", 2)]),
+      () => false,
     );
     expect(selected.map((item) => item.id)).toEqual([5, 1]);
     expect(
@@ -577,5 +583,63 @@ describe("failed attempts", () => {
     expect(report).toContain("## luseen problems");
     expect(report).toContain("git diff was denied");
     expect(report).not.toContain("## Needs you");
+  });
+});
+
+describe("earlier runs brought in once (FR-AUTO-058)", () => {
+  const candidate = (runId: string, ownTaskIds: number[], broughtIn: { runId: string; taskIds: number[] }[] = []) => ({
+    runId,
+    branch: `luseen/auto/${runId}/run`,
+    ownTaskIds,
+    broughtIn,
+  });
+
+  it("FR-AUTO-058: a run that brought in another is listed with its tasks, and the other comes in through it", () => {
+    const picked = pickEarlierRuns([
+      candidate("20261101-100000", [1]),
+      candidate("20261102-100000", [2], [{ runId: "20261101-100000", taskIds: [1] }]),
+    ]);
+    expect(picked).toEqual([
+      {
+        runId: "20261102-100000",
+        branch: "luseen/auto/20261102-100000/run",
+        taskIds: [1, 2],
+        carries: ["20261101-100000"],
+      },
+    ]);
+  });
+
+  it("TC-AUTO-104: of two runs that only brought in the same runs, the newest is kept; unrelated runs stay", () => {
+    const brought = [
+      { runId: "20261101-100000", taskIds: [1] },
+      { runId: "20261102-100000", taskIds: [2] },
+    ];
+    const picked = pickEarlierRuns([
+      candidate("20261101-100000", [1]),
+      candidate("20261102-100000", [2]),
+      candidate("20261103-100000", [], brought),
+      candidate("20261104-100000", [], brought),
+      candidate("20261105-100000", [], [{ runId: "20261101-100000", taskIds: [1] }]),
+      candidate("20261106-100000", [9]),
+      candidate("20261107-100000", []),
+    ]);
+    expect(picked.map((run) => [run.runId, run.taskIds, run.carries ?? []])).toEqual([
+      ["20261104-100000", [1, 2], ["20261101-100000", "20261102-100000", "20261103-100000", "20261105-100000"]],
+      ["20261106-100000", [9], []],
+    ]);
+  });
+
+  it("FR-AUTO-058: a bring-in message is read back as the run and its tasks", () => {
+    expect(broughtInRunOf(bringInMessage({ runId: "20261101-100000", taskIds: [1, 7] }))).toEqual({
+      runId: "20261101-100000",
+      taskIds: [1, 7],
+    });
+    expect(broughtInRunOf("Merge task #3: T")).toBeUndefined();
+  });
+
+  it("FR-AUTO-059: a user's answer replaces the PM's before it; a PM answer after it stays", () => {
+    const pm = (answer: string) => ({ question: "Q", answer, afterAttempt: 1, by: "pm" as const });
+    const user = { question: "Q", answer: "mine", afterAttempt: 2 };
+    expect(answersInForce([pm("a"), user, pm("b")]).map((item) => item.answer)).toEqual(["mine", "b"]);
   });
 });

@@ -268,7 +268,7 @@ describe("Claude plan limits instead of dollars", () => {
     expect(await dollars()).toBe(false);
   });
 
-  it("TC-GUI-136: a stopped run's roadmap offers Continue, which plans and runs with that run's settings", async () => {
+  it("TC-GUI-136, TC-GUI-151: a stopped run's roadmap offers Continue, which plans and runs with that run's settings and --keep-going", async () => {
     const { page, jobs } = await open({ outcome: "interrupted" }, null);
     const frame = page.locator('[data-frame="roadmap-1"]');
     expect(await frame.locator('[data-action="run-ai"]').count()).toBe(0);
@@ -295,8 +295,8 @@ describe("Claude plan limits instead of dollars", () => {
     ];
     const preview = jobs.started.find((args) => args.includes("--dry-run"));
     const run = jobs.started.find((args) => args.includes("--yes"));
-    expect(preview).toEqual(["auto", ...options, "--dry-run", "--json"]);
-    expect(run).toEqual(["auto", ...options, "--yes", "--json"]);
+    expect(preview).toEqual(["auto", ...options, "--keep-going", "--dry-run", "--json"]);
+    expect(run).toEqual(["auto", ...options, "--keep-going", "--yes", "--json"]);
   });
 
   it("QA run 3, FR-GUI-084: a run saved before attempts per task existed continues with the default, not sending it", async () => {

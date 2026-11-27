@@ -44,16 +44,17 @@ luseen auto --roadmap 1
 
 ### Options
 
-| Option                     | Meaning                                               | Default        |
-| -------------------------- | ----------------------------------------------------- | -------------- |
-| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only)     | menu           |
-| `--developers <n>`         | Tasks worked on at the same time, 1 to 8              | 2              |
-| `-m, --model` / `--effort` | Model and effort for every agent                      | Claude's own   |
-| `--timeout-minutes <n>`    | Time limit for each agent call                        | 30             |
-| `--max-attempts <n>`       | Failed attempts at a task before it asks you, 1 to 50 | 8              |
-| `-y, --yes`                | Skip the confirmation (needed with no TTY)            |                |
-| `--json`                   | Print one JSON result on stdout                       |                |
-| `-C, --dir <path>`         | Run on another project                                | current folder |
+| Option                     | Meaning                                                                                                                                            | Default               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only)                                                                                                  | menu                  |
+| `--developers <n>`         | Tasks worked on at the same time, 1 to 8                                                                                                           | 2                     |
+| `-m, --model` / `--effort` | Model and effort for every agent                                                                                                                   | Claude's own          |
+| `--timeout-minutes <n>`    | Time limit for each agent call                                                                                                                     | 30                    |
+| `--max-attempts <n>`       | Failed attempts at a task before it asks you, 1 to 50                                                                                              | 8                     |
+| `--keep-going`             | Work until every task is done or you stop it: pick up new and reopened tasks, retry blocked ones once something changed, wait through usage limits | off (on from the GUI) |
+| `-y, --yes`                | Skip the confirmation (needed with no TTY)                                                                                                         |                       |
+| `--json`                   | Print one JSON result on stdout                                                                                                                    |                       |
+| `-C, --dir <path>`         | Run on another project                                                                                                                             | current folder        |
 
 ---
 
@@ -79,12 +80,12 @@ flowchart TD
 
 ### Which tasks run
 
-| Task status   | What happens                                             |
-| ------------- | -------------------------------------------------------- |
-| `open`        | Runs                                                     |
-| `blocked`     | Runs again from the start, on a new branch               |
-| `done`        | Left alone; counts as a finished dependency              |
-| `in-progress` | Skipped and reported, since someone may be working on it |
+| Task status   | What happens                                                                                                                                       |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`        | Runs                                                                                                                                               |
+| `blocked`     | Runs again from the start, on a new branch                                                                                                         |
+| `done`        | Left alone; counts as a finished dependency                                                                                                        |
+| `in-progress` | Skipped and reported while someone works on it by hand (an open workflow change). Otherwise taken back as `open` and run, and listed as taken back |
 
 A task that depends on a task that's neither `done` nor in this run is reported as blocked before the run starts, along with everything that depends on it.
 
@@ -172,7 +173,7 @@ flowchart TD
 
 - The diagnosis gets the attempt's step logs, its agents' transcripts, the denied commands, the diff and the spec, and returns the cause, the evidence quoted from the logs, and the fix. It's saved, redacted and cut to 2,000 characters, in `run.json`, its log and the report.
 - Each new attempt's developer gets every earlier diagnosis, and does the latest fix first. A `spec` cause goes through the PM's spec review again.
-- A task is attempted up to `--max-attempts` times (8 by default), whatever the causes: the same cause again, a diagnosis that says it needs you, no valid diagnosis, or a PM that can't add the missing work all lead to a new attempt. Only at the limit does it ask you. A missing secret or an open decision gets a placeholder, a mock or the most reasonable choice meanwhile.
+- A task is attempted up to `--max-attempts` times (8 by default), whatever the causes: the same cause again, a diagnosis that says it needs you, no valid diagnosis, or a PM that can't add the missing work all lead to a new attempt. Only at the limit does it ask you. A missing secret or an open decision gets a placeholder, a mock or the most reasonable choice meanwhile. At the limit, the PM answers the question in your place first, and the task gets new attempts with that answer; you can still answer it yourself, and your answer replaces the PM's. It asks you only when 3 PM answers didn't help.
 - When luseen's own settings or limits stop it 3 times in a row at the same step, it's `blocked` as a luseen problem, and you're asked nothing, since you can't change luseen.
 - The PM may add at most 3 tasks for a failing task in a run, and 1 more for a task it added. Added tasks are marked as added by the run, for that task, in `tasks.db`.
 
@@ -245,7 +246,7 @@ If a task branch conflicts with the run branch, luseen aborts the merge, leaves 
 
 ### Earlier runs
 
-Before any task starts, luseen merges the branches of earlier runs that `HEAD` doesn't have, oldest first, so a run always builds on what earlier runs made, even if you didn't merge them. When one conflicts, a developer agent resolves the conflicts in its own worktree, keeping both sides, QA runs the checks, and luseen commits the merge. After 3 failed attempts, that earlier run is left out, with the reason in the report, and the run goes on.
+Before any task starts, luseen merges the branches of earlier runs that `HEAD` doesn't have, oldest first, each run's work only once (a run another one already brought in comes in through it), so a run always builds on what earlier runs made, even if you didn't merge them. When one conflicts, a developer agent resolves the conflicts in its own worktree, keeping both sides, QA runs the checks, and luseen commits the merge. After 3 failed attempts, that earlier run is left out, with the reason in the report, and the run goes on.
 
 ### Unfinished work
 

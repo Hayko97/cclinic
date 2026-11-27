@@ -497,3 +497,51 @@ describe("layout", () => {
     expect(view.roadmaps[0]?.continueWith).toMatchObject({ developers: 2, model: "haiku" });
   });
 });
+
+describe("a run that keeps going (FR-GUI-093)", () => {
+  it("TC-GUI-152: the frame says why the run waits, and a task in progress but not running in it isn't shown as worked on", () => {
+    const live = run(1, [4], []);
+    const until = "2026-11-24T18:00:00.000Z";
+    const waitingRun = {
+      ...live,
+      state: {
+        ...live.state,
+        waiting: { reason: "Claude's usage limit is reached.", until },
+        tasks: live.state.tasks.map((item) => ({ ...item, status: "open" as const })),
+      },
+    };
+    const view = buildCanvas(
+      sources({
+        overview: {
+          roadmaps: [roadmap(1, [{ id: 1, tasks: [task(4, 1), task(5, 1, { status: "in-progress" })] }])],
+          unassigned: [],
+        },
+        runs: [waitingRun],
+      }),
+      NOW,
+    );
+    expect(view.roadmaps[0]?.run?.waiting).toEqual({ reason: "Claude's usage limit is reached.", until });
+    const byId = new Map(view.tasks.map((item) => [item.id, item]));
+    expect(byId.get(5)).toMatchObject({ mode: null, runId: null });
+    expect(byId.get(4)).toMatchObject({ mode: null });
+  });
+
+  it("FR-AUTO-059: the PM's answer in force is shown on the task, and a later user answer replaces it", () => {
+    const live = run(1, [4], []);
+    const withAnswers = (answers: RunState["tasks"][number]["answers"]) => ({
+      ...live,
+      state: { ...live.state, tasks: live.state.tasks.map((item) => ({ ...item, answers })) },
+    });
+    const pm = { question: "Which account?", answer: "Use a mock", afterAttempt: 8, by: "pm" as const };
+    const viewOf = (answers: RunState["tasks"][number]["answers"]) =>
+      buildCanvas(
+        sources({
+          overview: { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(4, 1)] }])], unassigned: [] },
+          runs: [withAnswers(answers)],
+        }),
+        NOW,
+      ).tasks[0]?.run?.pmAnswer;
+    expect(viewOf([pm])).toEqual({ question: "Which account?", answer: "Use a mock" });
+    expect(viewOf([pm, { question: "Which account?", answer: "Mine", afterAttempt: 9 }])).toBeNull();
+  });
+});

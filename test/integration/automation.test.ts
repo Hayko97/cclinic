@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyUser } from "../../src/adapters/notify/desktop-notifier.js";
 import { saveRunAnswer, takeEarlierAnswers, takeRunAnswer } from "../../src/adapters/storage/run-store.js";
 import { openTaskStore, tasksDatabaseFile, type TaskStore } from "../../src/adapters/storage/task-store.js";
+import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
 import { runAutoCommand, type AutoOptions } from "../../src/cli/auto-command.js";
 import { runClean } from "../../src/cli/other-commands.js";
 import { addTasksCommand } from "../../src/cli/tasks-command.js";
@@ -15,6 +16,7 @@ import { agentSessionSchema, type RunState } from "../../src/core/automation.js"
 import { AUTO_REQUIRED_SKILLS } from "../../src/core/constants/agents.js";
 import { exitCodeFor, UsageError } from "../../src/core/errors.js";
 import type { RoadmapPlan } from "../../src/core/tasks.js";
+import { beginChange } from "../../src/core/workflow.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
 vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
@@ -172,6 +174,14 @@ describe("luseen auto on a real repository", () => {
     store.setStatus(5, "in-progress");
     store.addTask({ title: "No milestone" });
     store.close();
+    // FR-AUTO-057: someone works on task 5 by hand, so the run leaves it alone.
+    mkdirSync(path.join(root, ".luseen/workflow"), { recursive: true });
+    await openWorkflowStore(root).save(
+      beginChange(
+        { changeType: "feature", spec: "core", taskId: 5 },
+        { key: "task-5", approverMode: "user", now: new Date().toISOString() },
+      ),
+    );
     const harness = agentHarness({ rules: happyRules([1, 2, 3]) });
     expect(await auto(root, harness)).toBe(0);
     const worked = new Set(harness.calls().map((call) => Number(/Task #(\d+):/.exec(call.prompt)?.[1])));
@@ -182,6 +192,69 @@ describe("luseen auto on a real repository", () => {
     expect(after.getTask(7)?.status).toBe("open");
     after.close();
     expect(readFileSync(path.join(runFolderOf(root), "report.md"), "utf8")).toContain("#5 Task e");
+  });
+
+  it("TC-AUTO-100: a task left in progress with no workflow change is taken back, runs, and its dependant runs after it", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c", ["b"]));
+    const store = openStore(root);
+    store.setStatus(2, "in-progress");
+    store.close();
+    const harness = agentHarness({ rules: happyRules([1, 2, 3]) });
+    expect(await auto(root, harness, { dryRun: true, json: true, yes: false })).toBe(0);
+    const plan = JSON.parse(harness.output.out.trim()) as { plan: string; runnable: number[] };
+    expect(plan.plan).toContain("Taken back, in progress but nobody was working on them:\n  #2 Task b");
+    expect(plan.runnable).toEqual([1, 2, 3]);
+    const before = openStore(root);
+    expect(before.getTask(2)?.status).toBe("in-progress");
+    before.close();
+    expect(await auto(root, harness)).toBe(0);
+    const after = openStore(root);
+    expect([1, 2, 3].map((id) => after.getTask(id)?.status)).toEqual(["done", "done", "done"]);
+    after.close();
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.takenBack).toEqual([{ taskId: 2, title: "Task b" }]);
+    expect(readFileSync(path.join(runFolderOf(root), "report.md"), "utf8")).toContain("## Taken back");
+  });
+
+  it("QA FR-AUTO-057: when a workflow change can't be read, every task in progress is left alone, with a notice", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    const store = openStore(root);
+    store.setStatus(2, "in-progress");
+    store.close();
+    mkdirSync(path.join(root, ".luseen/workflow"), { recursive: true });
+    writeFileSync(path.join(root, ".luseen/workflow/task-9.json"), "{ not json");
+    const harness = agentHarness({ rules: happyRules([1]) });
+    expect(await auto(root, harness, { dryRun: true, json: true, yes: false })).toBe(0);
+    const plan = JSON.parse(harness.output.out.trim()) as { plan: string; runnable: number[] };
+    expect(plan.runnable).toEqual([1]);
+    expect(plan.plan).toContain("Left alone, in progress:\n  #2 Task b");
+    expect(plan.plan).not.toContain("Taken back");
+    expect(harness.output.err).toContain("couldn't read every workflow change");
+  });
+
+  it("TC-AUTO-101: a task in progress with an open workflow change is left alone, and so is its dependant", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c", ["b"]));
+    const store = openStore(root);
+    store.setStatus(2, "in-progress");
+    store.close();
+    mkdirSync(path.join(root, ".luseen/workflow"), { recursive: true });
+    await openWorkflowStore(root).save(
+      beginChange(
+        { changeType: "feature", spec: "core", taskId: 2 },
+        { key: "task-2", approverMode: "user", now: new Date().toISOString() },
+      ),
+    );
+    expect(await auto(root, agentHarness({ rules: happyRules([1]) }))).toBe(1);
+    const after = openStore(root);
+    expect(after.getTask(2)?.status).toBe("in-progress");
+    expect(after.getTask(3)?.status).toBe("open");
+    after.close();
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.skippedInProgress).toEqual([{ taskId: 2, title: "Task b" }]);
+    expect(state.tasks.find((run) => run.taskId === 3)?.reason).toContain("Blocked by task #2");
   });
 
   it("TC-AUTO-004, TC-AUTO-016, TC-AUTO-018: branches, worktrees and commits, with untracked files left alone", async () => {

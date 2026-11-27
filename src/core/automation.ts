@@ -81,7 +81,12 @@ export interface UserAnswer {
   readonly question: string;
   readonly answer: string;
   readonly afterAttempt: number;
+  /** FR-AUTO-059: `pm` when the PM answered in the user's place. Missing in older runs' files, meaning the user. */
+  readonly by?: "user" | "pm";
 }
+
+/** FR-AUTO-059: what the PM answers in the user's place. */
+export const pmAnswerSchema = z.object({ answer: z.string().min(1) });
 
 export interface StageRounds {
   readonly specReviews: number;
@@ -113,6 +118,8 @@ export interface TaskRun {
   readonly waitingFor: number | null;
   /** FR-AUTO-051: the failing task the PM added this task for in this run, or null. */
   readonly addedForTask: number | null;
+  /** FR-AUTO-060: the attempt after which the task got a new set of attempts. Missing means none. */
+  readonly retriedAfter?: number;
 }
 
 /** A task's place in a run, before any attempt. */
@@ -210,12 +217,38 @@ export interface RunState {
   readonly skippedInProgress: readonly { readonly taskId: number; readonly title: string }[];
   /** FR-AUTO-053, FR-AUTO-054: earlier runs whose work this run brings in first. Missing in older runs' files. */
   readonly earlierRuns?: readonly EarlierRunResult[];
+  /** FR-AUTO-057: tasks left `in-progress` that nobody was working on, taken into this run. */
+  readonly takenBack?: readonly { readonly taskId: number; readonly title: string }[];
+  /** FR-AUTO-060: the run goes on until every task is done or the user stops it. */
+  readonly keepGoing?: boolean;
+  /** FR-AUTO-060, FR-AUTO-061: why a `--keep-going` run starts no agent now, and until when if it knows. */
+  readonly waiting?: RunWaiting | null;
+}
+
+export interface RunWaiting {
+  readonly reason: string;
+  readonly until: string | null;
 }
 
 /** FR-AUTO-053: an earlier run's branch with tasks merged into it that `HEAD` doesn't have. */
 export interface EarlierRun {
   readonly runId: string;
   readonly branch: string;
+  readonly taskIds: readonly number[];
+  /** FR-AUTO-058: earlier runs left out because this one already brought them in. */
+  readonly carries?: readonly string[];
+}
+
+/** FR-AUTO-058: what `findEarlierRuns` reads from a run branch: its own task merges, and the runs it brought in. */
+export interface EarlierRunCandidate {
+  readonly runId: string;
+  readonly branch: string;
+  readonly ownTaskIds: readonly number[];
+  readonly broughtIn: readonly BroughtInRun[];
+}
+
+export interface BroughtInRun {
+  readonly runId: string;
   readonly taskIds: readonly number[];
 }
 
@@ -258,6 +291,80 @@ export function taskMergeMessage(task: Pick<Task, "id" | "title">): string {
   return `${TASK_MERGE_PREFIX}${task.id}: ${task.title}`;
 }
 
+/** FR-AUTO-053: the message of an earlier run's merge into the run branch, which FR-AUTO-058 reads back. */
+const BRING_IN_PREFIX = "Bring in run ";
+
+export function bringInMessage(run: Pick<EarlierRun, "runId" | "taskIds">): string {
+  return `${BRING_IN_PREFIX}${run.runId}: tasks ${run.taskIds.map((id) => `#${id}`).join(", ")}`;
+}
+
+/** The earlier run a commit's subject says was brought in, or undefined when it isn't such a merge. */
+export function broughtInRunOf(subject: string): BroughtInRun | undefined {
+  if (!subject.startsWith(BRING_IN_PREFIX)) return undefined;
+  const [runId, rest = ""] = subject.slice(BRING_IN_PREFIX.length).split(": tasks ");
+  if (runId === undefined || runId === "" || /\s/.test(runId)) return undefined;
+  const taskIds = [...rest.matchAll(/#(\d+)/g)].map((match) => Number(match[1]));
+  return { runId, taskIds };
+}
+
+/**
+ * FR-AUTO-058: the earlier runs to bring in, oldest first, each only once. A run another listed run already brought in
+ * is left out, and so is a run with no task of its own whose brought-in runs a newer listed run carries too.
+ */
+export function pickEarlierRuns(found: readonly EarlierRunCandidate[]): EarlierRun[] {
+  const candidates = found.filter((run) => run.ownTaskIds.length > 0 || run.broughtIn.length > 0);
+  const byId = new Map(candidates.map((run) => [run.runId, run]));
+  const carriedBy = (run: EarlierRunCandidate, seen = new Set<string>()): Set<string> => {
+    for (const brought of run.broughtIn) {
+      if (seen.has(brought.runId)) continue;
+      seen.add(brought.runId);
+      const inner = byId.get(brought.runId);
+      if (inner !== undefined) carriedBy(inner, seen);
+    }
+    return seen;
+  };
+  const carried = new Map(candidates.map((run) => [run.runId, carriedBy(run)]));
+  // The runs whose work a branch holds: those it brought in, and itself when it merged tasks of its own.
+  const content = (run: EarlierRunCandidate): Set<string> => {
+    const held = new Set(carried.get(run.runId));
+    if (run.ownTaskIds.length > 0) held.add(run.runId);
+    return held;
+  };
+  const isWithin = (inner: Set<string>, outer: Set<string>): boolean => [...inner].every((id) => outer.has(id));
+  const isCovered = (run: EarlierRunCandidate): string | undefined =>
+    [...candidates].reverse().find((other) => {
+      if (other.runId === run.runId) return false;
+      if (carried.get(other.runId)?.has(run.runId) === true) return true;
+      if (run.ownTaskIds.length > 0) return false;
+      // A run that only brought others in is covered by one holding all of that work and more, or by the newer of
+      // two holding the same.
+      const mine = content(run);
+      const theirs = content(other);
+      if (!isWithin(mine, theirs)) return false;
+      return !isWithin(theirs, mine) || other.runId > run.runId;
+    })?.runId;
+  const kept = candidates.filter((run) => isCovered(run) === undefined);
+  // The kept run a left-out one comes in through, following runs that are themselves left out.
+  const carrierOf = (run: EarlierRunCandidate): string | undefined => {
+    let id = isCovered(run);
+    for (let step = 0; id !== undefined && step < candidates.length; step += 1) {
+      const next = byId.get(id);
+      const further = next === undefined ? undefined : isCovered(next);
+      if (further === undefined) return id;
+      id = further;
+    }
+    return id;
+  };
+  return kept.map((run) => {
+    const brought = run.broughtIn.flatMap((item) => item.taskIds);
+    const taskIds = [...new Set([...run.ownTaskIds, ...brought])].sort((a, b) => a - b);
+    const carries = candidates
+      .filter((other) => other.runId !== run.runId && carrierOf(other) === run.runId)
+      .map((other) => other.runId);
+    return { runId: run.runId, branch: run.branch, taskIds, ...(carries.length === 0 ? {} : { carries }) };
+  });
+}
+
 /** The task ID a merge commit's subject names, or undefined when it isn't a task's merge. */
 export function taskIdOfMerge(subject: string): number | undefined {
   if (!subject.startsWith(TASK_MERGE_PREFIX)) return undefined;
@@ -265,12 +372,22 @@ export function taskIdOfMerge(subject: string): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined;
 }
 
-/** The roadmap's tasks to run, in roadmap order, and those left alone because they're in progress. */
-export function selectRoadmapTasks(roadmap: Roadmap): { selected: readonly Task[]; inProgress: readonly Task[] } {
+/**
+ * The roadmap's tasks to run, in roadmap order. An `in-progress` task with an open workflow change is left alone; one
+ * with none is taken back as `open`, since nobody is working on it (FR-AUTO-001, FR-AUTO-057).
+ */
+export function selectRoadmapTasks(
+  roadmap: Roadmap,
+  hasOpenChange: (taskId: number) => boolean,
+): { selected: readonly Task[]; inProgress: readonly Task[]; takenBack: readonly Task[] } {
   const tasks = roadmap.milestones.flatMap((milestone) => milestone.tasks);
+  const stale = (task: Task): boolean => task.status === "in-progress" && !hasOpenChange(task.id);
   return {
-    selected: tasks.filter((task) => task.status === "open" || task.status === "blocked"),
-    inProgress: tasks.filter((task) => task.status === "in-progress"),
+    selected: tasks
+      .filter((task) => task.status === "open" || task.status === "blocked" || stale(task))
+      .map((task) => (stale(task) ? { ...task, status: "open" as const } : task)),
+    inProgress: tasks.filter((task) => task.status === "in-progress" && !stale(task)),
+    takenBack: tasks.filter(stale),
   };
 }
 
@@ -416,7 +533,7 @@ export function decideAfterAttempt(run: TaskRun, maxAttempts: number = AUTO_LIMI
   const latest = run.attempts.at(-1);
   if (latest === undefined) return { kind: "retry" };
   const { diagnosis } = latest;
-  const answeredAfter = Math.max(0, ...run.answers.map((answer) => answer.afterAttempt));
+  const answeredAfter = Math.max(run.retriedAfter ?? 0, ...run.answers.map((answer) => answer.afterAttempt));
   const sinceAnswer = run.attempts.filter((attempt) => attempt.number > answeredAfter);
   const recent = sinceAnswer.slice(-AUTO_LIMITS.sameCauseInARow);
   const isLuseenEveryTime =
@@ -618,10 +735,17 @@ function attemptText(attempt: AttemptRecord): string {
   ].join("\n");
 }
 
+/** FR-AUTO-059: the user's answers, and the PM's given since the user's latest, which replaces them. */
+export function answersInForce(answers: readonly UserAnswer[]): UserAnswer[] {
+  const latestUser = answers.findLastIndex((answer) => answer.by !== "pm");
+  return answers.filter((answer, index) => answer.by !== "pm" || index > latestUser);
+}
+
 /** FR-AUTO-047, FR-AUTO-050: every earlier diagnosis and answer, and the latest fix as the first step. */
 function historyInstructions(context: TaskContext): string[] {
   const latestFix = context.attempts.at(-1)?.diagnosis?.fix;
-  const latestAnswer = context.answers.at(-1);
+  const answers = answersInForce(context.answers);
+  const latestAnswer = answers.at(-1);
   return [
     ...(context.attempts.length === 0
       ? []
@@ -631,11 +755,14 @@ function historyInstructions(context: TaskContext): string[] {
           ...context.attempts.map(attemptText),
           "",
         ]),
-    ...(context.answers.length === 0
+    ...(answers.length === 0
       ? []
       : [
           "## The user's answers",
-          ...context.answers.map((answer) => `- Question: ${oneLine(answer.question)}\n  Answer: ${answer.answer}`),
+          ...answers.map(
+            (answer) =>
+              `- Question: ${oneLine(answer.question)}\n  Answer${answer.by === "pm" ? " (decided by the PM in the user's place)" : ""}: ${answer.answer}`,
+          ),
           "",
         ]),
     ...(latestFix === undefined && latestAnswer === undefined
@@ -747,6 +874,11 @@ export function buildIntegrationQaPrompt(context: IntegrationContext): string {
   ].join("\n");
 }
 
+function carriesText(run: EarlierRun): string {
+  const carries = run.carries ?? [];
+  return carries.length === 0 ? "" : `, bringing in runs ${carries.join(", ")} with it`;
+}
+
 function earlierRunsSection(state: RunState): string[] {
   const earlier = state.earlierRuns ?? [];
   if (earlier.length === 0) return [];
@@ -756,7 +888,7 @@ function earlierRunsSection(state: RunState): string[] {
     "",
     ...earlier.map(
       (run) =>
-        `- \`${run.branch}\` (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")}): ${run.result}${run.reason === null ? "" : `. ${oneLine(run.reason)}`}`,
+        `- \`${run.branch}\` (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")}): ${run.result}${carriesText(run)}${run.reason === null ? "" : `. ${oneLine(run.reason)}`}`,
     ),
   ];
 }
@@ -891,6 +1023,40 @@ export function buildMissingWorkPrompt(
   ].join("\n");
 }
 
+/** FR-AUTO-059: the PM answers, in the user's place, the question a task would ask after many failed attempts. */
+export function buildPmAnswerPrompt(
+  context: TaskContext,
+  question: string,
+  tasks: readonly Pick<Task, "id" | "title" | "status">[],
+): string {
+  return [
+    "You are the PM in luseen's automated mode. A task has failed many attempts and would ask the user a question. Nobody is watching, so you answer it in the user's place. You only read: you can't change files or run commands.",
+    "",
+    describeTask(context),
+    "",
+    ...historyInstructions(context),
+    "## The question",
+    question,
+    "",
+    "## The roadmap's tasks",
+    ...tasks.map((task) => `- #${task.id} [${task.status}] ${task.title}`),
+    "",
+    "Answer with the decision that lets the next attempt finish the task without the user: for a missing secret, account or paid service, a placeholder, a mock or a local stand-in documented for the user; for a product decision, the most reasonable choice, to be recorded in the spec. Make it concrete and different from what already failed. Never ask the user to change luseen, its permissions or Git branches.",
+    'Reply with JSON: { "answer" }.',
+  ].join("\n");
+}
+
+/** FR-AUTO-060: why nothing can go on in a `--keep-going` run, from its tasks. */
+export function idleReason(runs: readonly TaskRun[]): string {
+  const stuck = runs.filter((run) => run.status === "blocked" || run.status === "needs-you");
+  const waiting = runs.filter((run) => run.status === "waiting");
+  const parts = [
+    ...stuck.map((run) => `#${run.taskId} ${run.status === "needs-you" ? "needs your answer" : "is blocked"}`),
+    ...(waiting.length === 0 ? [] : [`${waiting.length} waiting for them`]),
+  ];
+  return `Nothing can go on now${parts.length === 0 ? "" : `: ${parts.join(", ")}`}. Checking again every minute for new tasks, answers and changes.`;
+}
+
 function roundsText(rounds: StageRounds): string {
   return `${rounds.specReviews} spec, ${rounds.qaRuns} QA, ${rounds.implementationReviews} review`;
 }
@@ -1010,6 +1176,20 @@ export function renderReport(state: RunState): string {
     ...attemptsSection(state),
     ...earlierRunsSection(state),
   ];
+  const takenBack = state.takenBack ?? [];
+  if (takenBack.length > 0) {
+    lines.push("", "## Taken back: in progress, but nobody was working on them", "");
+    lines.push(...takenBack.map((task) => `- #${task.taskId} ${task.title}`));
+  }
+  const pmAnswered = state.tasks.filter((run) => run.answers.some((answer) => answer.by === "pm"));
+  if (pmAnswered.length > 0) {
+    lines.push("", "## Answered by the PM", "");
+    for (const run of pmAnswered) {
+      for (const answer of run.answers.filter((item) => item.by === "pm")) {
+        lines.push(`- #${run.taskId} ${run.title}: ${oneLine(answer.question)} Answer: ${oneLine(answer.answer)}`);
+      }
+    }
+  }
   if (state.skippedInProgress.length > 0) {
     lines.push("", "## Left alone because they were in progress", "");
     lines.push(...state.skippedInProgress.map((task) => `- #${task.taskId} ${task.title}`));
@@ -1049,6 +1229,8 @@ export function renderPlan(input: {
   developers: number;
   earlierRuns?: readonly EarlierRun[];
   maxAttempts?: number;
+  takenBack?: readonly Task[];
+  keepGoing?: boolean;
 }): string {
   const needs = (task: Task): string =>
     task.dependsOn.length === 0 ? "" : ` (after ${task.dependsOn.map((id) => `#${id}`).join(", ")})`;
@@ -1057,13 +1239,14 @@ export function renderPlan(input: {
     `Run branch: ${input.runBranch}`,
     `Developers: ${input.developers}`,
     ...(input.maxAttempts === undefined ? [] : [`Attempts per task: ${input.maxAttempts}`]),
+    ...(input.keepGoing === true ? ["Keeps going until every task is done or you stop it."] : []),
     ...((input.earlierRuns ?? []).length === 0
       ? []
       : [
           "",
           "Brings in the work of earlier runs first:",
           ...(input.earlierRuns ?? []).map(
-            (run) => `  ${run.branch} (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")})`,
+            (run) => `  ${run.branch} (tasks ${run.taskIds.map((id) => `#${id}`).join(", ")})${carriesText(run)}`,
           ),
         ]),
     "",
@@ -1075,5 +1258,12 @@ export function renderPlan(input: {
     ...(input.inProgress.length === 0
       ? []
       : ["", "Left alone, in progress:", ...input.inProgress.map((task) => `  #${task.id} ${task.title}`)]),
+    ...((input.takenBack ?? []).length === 0
+      ? []
+      : [
+          "",
+          "Taken back, in progress but nobody was working on them:",
+          ...(input.takenBack ?? []).map((task) => `  #${task.id} ${task.title}`),
+        ]),
   ].join("\n");
 }

@@ -295,7 +295,17 @@ describe("QA: Run with AI through the API", () => {
     const reply = await postJob(gui, { command: "auto", options: { roadmap: 1, developers: 2 } });
     expect(reply.status, reply.body).toBe(200);
     const { plan } = JSON.parse(reply.body) as { plan: { plan: string; runnable: number[] } };
-    const printed = cli(root, agentHarness(), "auto", "--roadmap", "1", "--developers", "2", "--dry-run");
+    const printed = cli(
+      root,
+      agentHarness(),
+      "auto",
+      "--roadmap",
+      "1",
+      "--developers",
+      "2",
+      "--keep-going",
+      "--dry-run",
+    );
     const withoutRunId = (text: string) => text.replace(/\d{8}-\d{6}(-\d+)?/g, "<run>");
     expect(withoutRunId(plan.plan)).toBe(withoutRunId(printed.out.trim()));
     expect(plan.runnable).toEqual([1, 2]);

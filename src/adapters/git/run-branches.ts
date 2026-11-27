@@ -9,7 +9,14 @@ import {
   RUN_WORKTREES_FOLDER,
 } from "../../core/constants/agents.js";
 import { TASKS_DB_FILES, TOOL_FOLDER_NAME } from "../../core/constants/paths.js";
-import { taskIdOfMerge, type EarlierRun } from "../../core/automation.js";
+import {
+  broughtInRunOf,
+  pickEarlierRuns,
+  taskIdOfMerge,
+  type BroughtInRun,
+  type EarlierRun,
+  type EarlierRunCandidate,
+} from "../../core/automation.js";
 import { LuseenError } from "../../core/errors.js";
 import { localOnlyFiles } from "../../core/project-commit.js";
 
@@ -101,28 +108,23 @@ export async function findEarlierRuns(target: string, options: GitOptions): Prom
     target,
     options,
   );
-  const runs: EarlierRun[] = [];
+  const candidates: EarlierRunCandidate[] = [];
   for (const branch of listed.stdout.split("\n").filter(Boolean).sort()) {
     const runId = runIdOfBranch(branch);
     if (runId === undefined) continue;
     if ((await runGit(["merge-base", "--is-ancestor", branch, "HEAD"], target, options)).isOk) continue;
-    // Only the run's own merges: a run that brought in another isn't credited with its tasks (QA, DEF-4).
-    const merges = await runGit(
-      ["log", "--first-parent", "--merges", "--format=%s", `HEAD..${branch}`],
-      target,
-      options,
+    // Only the run's own merges and bring-ins: a run that brought in another isn't credited with its merges (QA, DEF-4).
+    const subjects = (
+      await runGit(["log", "--first-parent", "--merges", "--format=%s", `HEAD..${branch}`], target, options)
+    ).stdout.split("\n");
+    const ownTaskIds = [...new Set(subjects.map(taskIdOfMerge).filter((id): id is number => id !== undefined))].sort(
+      (a, b) => a - b,
     );
-    const taskIds = [
-      ...new Set(
-        merges.stdout
-          .split("\n")
-          .map(taskIdOfMerge)
-          .filter((id): id is number => id !== undefined),
-      ),
-    ].sort((a, b) => a - b);
-    if (taskIds.length > 0) runs.push({ runId, branch, taskIds });
+    const broughtIn = subjects.map(broughtInRunOf).filter((run): run is BroughtInRun => run !== undefined);
+    candidates.push({ runId, branch, ownTaskIds, broughtIn });
   }
-  return runs;
+  // FR-AUTO-058: each earlier run's work comes in once, through the newest run that already brought it in.
+  return pickEarlierRuns(candidates);
 }
 
 /** The start or end conflict marker Git leaves in a text file, `<<<<<<< ` or `>>>>>>> ` with its label. */

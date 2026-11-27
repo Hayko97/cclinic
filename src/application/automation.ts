@@ -2,12 +2,14 @@
 import {
   boundedDiagnosis,
   boundedText,
+  bringInMessage,
   buildDeveloperPrompt,
   buildDiagnosisPrompt,
   buildImplementationReviewPrompt,
   buildIntegrationPrompt,
   buildIntegrationQaPrompt,
   buildMissingWorkPrompt,
+  buildPmAnswerPrompt,
   buildQaPrompt,
   buildSpecReviewPrompt,
   canAddTaskFor,
@@ -18,11 +20,13 @@ import {
   decideOutcome,
   dependentsOf,
   diagnosisSchema,
+  idleReason,
   implementationReviewSchema,
   markWaitingFor,
   missingWorkSchema,
   newTaskRun,
   parseMissingWork,
+  pmAnswerSchema,
   qaResultSchema,
   readyTasks,
   specReviewSchema,
@@ -40,12 +44,13 @@ import {
   type QaResult,
   type ReplySchema,
   type RunState,
+  type RunWaiting,
   type StageRounds,
   type TaskContext,
   type TaskPlace,
   type TaskRun,
 } from "../core/automation.js";
-import { ANSWER_POLL_MS, AUTO_LIMITS } from "../core/constants/agents.js";
+import { ANSWER_POLL_MS, AUTO_LIMITS, IDLE_CHECK_MS, LIMIT_CHECK_MS } from "../core/constants/agents.js";
 import { AgentCallError, CancelledError, LuseenError } from "../core/errors.js";
 import { redact } from "../core/redaction.js";
 import type { Task, TaskOrigin, TaskStatus } from "../core/tasks.js";
@@ -112,6 +117,8 @@ export interface AutomationPorts {
     add(input: RunTaskInput): Task;
     /** Refuses a dependency that would make a cycle. */
     addDependency(taskId: number, dependsOnId: number): void;
+    /** FR-AUTO-057: whether someone works on the task by hand: an open workflow change for it. */
+    hasOpenChange(id: number): Promise<boolean>;
   };
   /** FR-AUTO-050: the user's answer to a task's question, taken once, or undefined when there's none yet. */
   readonly takeAnswer: (taskId: number) => Promise<string | undefined>;
@@ -200,12 +207,22 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
   const doneIds = new Set(input.doneBefore);
   const contexts = new Map(input.contexts);
   let merging: Promise<unknown> = Promise.resolve();
+  /** FR-AUTO-060: a --keep-going run ends `completed` once every task of the roadmap is done, however it got done. */
+  let isRoadmapDone = false;
 
   const save = async (): Promise<void> => {
     state = { ...state, tasks: markWaitingFor(state.tasks) };
     await ports.saveState({ ...state, spentUsd, limitResetsAt });
   };
+  /** FR-AUTO-060: how many tasks were merged, and what the task was, when it stopped, to tell when to retry it. */
+  let mergedCount = 0;
+  const stopMarks = new Map<number, { readonly merged: number; readonly signature: string }>();
+  const signatureOf = (task: Task | undefined): string =>
+    JSON.stringify([task?.description ?? null, [...(task?.dependsOn ?? [])].sort((a, b) => a - b)]);
   const update = (taskId: number, change: Partial<TaskRun>): void => {
+    if (change.status === "blocked" || change.status === "skipped" || change.status === "needs-you") {
+      stopMarks.set(taskId, { merged: mergedCount, signature: signatureOf(ports.tasks.get(taskId)) });
+    }
     state = { ...state, tasks: state.tasks.map((run) => (run.taskId === taskId ? { ...run, ...change } : run)) };
   };
   const current = (taskId: number): TaskRun | undefined => state.tasks.find((item) => item.taskId === taskId);
@@ -215,6 +232,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
   };
   // Read through a function, because the signal can be aborted while an agent runs.
   const isStopped = (): boolean => ports.signal.aborted;
+  const hasReachedLimit = (): boolean => isLimitReached;
 
   const limitReason = (): string =>
     `Claude's usage limit is reached${limitResetsAt === null ? "" : `; it resets ${limitResetsAt}`}.`;
@@ -515,6 +533,42 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     requeue(task.id);
   };
 
+  /**
+   * FR-AUTO-059: the PM answers the question in the user's place, and the task gets a new set of attempts with it. The
+   * task asks the user only when the PM has answered 3 times already, or gives no valid answer in 3 tries.
+   */
+  const answerByPm = async (task: Task, attempt: number, worktree: string, question: string): Promise<void> => {
+    const run = current(task.id);
+    const pmAnswers = run?.answers.filter((answer) => answer.by === "pm").length ?? 0;
+    if (run === undefined || pmAnswers >= AUTO_LIMITS.pmAnswersPerTask) {
+      askUser(task.id, question);
+      return;
+    }
+    const prompt = buildPmAnswerPrompt(contextFor(task), question, ports.tasks.listRoadmap());
+    for (let tryNumber = 1; tryNumber <= AUTO_LIMITS.pmAnswerTries; tryNumber += 1) {
+      const reply = await callAgent({
+        task,
+        attempt,
+        step: `pm-answer-${pmAnswers + 1}${tryNumber > 1 ? `-rerun-${tryNumber - 1}` : ""}`,
+        role: "pm",
+        cwd: worktree,
+        prompt,
+        schema: pmAnswerSchema,
+      });
+      if (!reply.isOk) continue;
+      const given = {
+        question: boundedText(question),
+        answer: boundedText(reply.value.answer),
+        afterAttempt: attempt,
+        by: "pm" as const,
+      };
+      update(task.id, { answers: [...(current(task.id)?.answers ?? []), given] });
+      requeue(task.id);
+      return;
+    }
+    askUser(task.id, question);
+  };
+
   /** FR-AUTO-047: keeps the work as WIP, finds out why, and decides what happens next. */
   const failAttempt = async (
     task: Task,
@@ -555,7 +609,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     update(task.id, { attempts: [...earlier, { ...record, diagnosis }] });
     const after = current(task.id);
     const decision = after === undefined ? { kind: "retry" as const } : decideAfterAttempt(after, state.maxAttempts);
-    if (decision.kind === "needs-user") askUser(task.id, decision.question);
+    if (decision.kind === "needs-user") await answerByPm(task, attempt, worktree, decision.question);
     else if (decision.kind === "luseen-problem") {
       // FR-AUTO-055: the user can't change luseen, so nothing is asked; the rest of the roadmap goes on.
       update(task.id, { status: "blocked", reason: decision.reason });
@@ -565,15 +619,40 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     else requeue(task.id);
   };
 
+  /** FR-AUTO-059: an answer the user gave to a task the PM answered is used in place of the PM's from now on. */
+  const takeUserAnswerInPmPlace = async (taskId: number): Promise<void> => {
+    const run = current(taskId);
+    const latest = run?.answers.at(-1);
+    if (run === undefined || latest?.by !== "pm") return;
+    const answer = await ports.takeAnswer(taskId);
+    if (answer === undefined || answer.trim() === "") return;
+    const given = { question: latest.question, answer, afterAttempt: run.attempts.length, by: "user" as const };
+    update(taskId, { answers: [...run.answers, given] });
+  };
+
   const startTask = async (taskId: number): Promise<void> => {
     const task = ports.tasks.get(taskId);
-    // The task list can change during a run, so each task is read again before it starts.
-    if (task === undefined || (task.status !== "open" && task.status !== "blocked")) {
+    // The task list can change during a run, so each task is read again before it starts. One set in progress with
+    // no open workflow change has nobody working on it, so it starts (FR-AUTO-057).
+    const isFree =
+      task !== undefined &&
+      (task.status === "open" ||
+        task.status === "blocked" ||
+        (task.status === "in-progress" && !(await ports.tasks.hasOpenChange(taskId))));
+    if (task?.status === "done") {
+      // Finished outside the run, such as by hand: what waits for it can go on (FR-AUTO-001).
+      doneIds.add(taskId);
+      update(taskId, { status: "done", reason: "Done outside this run." });
+      await save();
+      return;
+    }
+    if (task === undefined || !isFree) {
       update(taskId, { status: "skipped", reason: "It was removed or changed while the run was going." });
       skipDependents(taskId);
       await save();
       return;
     }
+    await takeUserAnswerInPmPlace(taskId);
     const attempt = (current(taskId)?.attempt ?? 0) + 1;
     const branch = taskBranchName(state.runId, taskId, attempt);
     update(taskId, { status: "running", branch, rounds: NO_ROUNDS, attempt, reason: null, question: null });
@@ -595,6 +674,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
         return;
       }
       doneIds.add(taskId);
+      mergedCount += 1;
       update(taskId, { status: "done", requirementIds, reason: null });
       ports.tasks.setStatus(taskId, "done");
     } catch (error) {
@@ -706,11 +786,120 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     return boundedText(feedback ?? "It couldn't be integrated.");
   };
 
+  /** Waits, ending early when the user stops the run. */
+  const rest = (ms: number): Promise<void> =>
+    isStopped()
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const onAbort = (): void => {
+            resolve();
+          };
+          ports.signal.addEventListener("abort", onAbort, { once: true });
+          void ports.pause(ms).then(() => {
+            ports.signal.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+
+  const setWaiting = async (waiting: RunWaiting | null): Promise<void> => {
+    const before = state.waiting ?? null;
+    if (before?.reason === waiting?.reason && before?.until === waiting?.until) return;
+    state = { ...state, waiting };
+    await save();
+  };
+
+  /** FR-AUTO-061: no agent starts until the usage limit resets; then the tasks it put back go on. */
+  const waitForLimit = async (): Promise<void> => {
+    const resetsAt = limitResetsAt === null ? Number.NaN : Date.parse(limitResetsAt);
+    const nowMs = ports.now().getTime();
+    // A reset time that's unknown, or already past while Claude still refuses, waits a while, so no agent restarts at once.
+    const untilMs = Number.isNaN(resetsAt) || resetsAt <= nowMs ? nowMs + LIMIT_CHECK_MS : resetsAt;
+    await setWaiting({
+      reason: `Claude's usage limit is reached. The run goes on when it resets.`,
+      until: new Date(untilMs).toISOString(),
+    });
+    while (!isStopped() && ports.now().getTime() < untilMs) {
+      await rest(Math.min(IDLE_CHECK_MS, Math.max(untilMs - ports.now().getTime(), 0)));
+    }
+    if (isStopped()) return;
+    isLimitReached = false;
+    limitResetsAt = null;
+    await setWaiting(null);
+    await bringInEarlierRuns();
+  };
+
+  /**
+   * FR-AUTO-060: reads the roadmap again. New and reopened tasks join the run; tasks put back go on; a task that
+   * stopped gets a new set of attempts once something changed since. Returns true when every task is done.
+   */
+  const refreshRoadmap = async (): Promise<boolean> => {
+    const roadmap = ports.tasks.listRoadmap();
+    for (const task of roadmap.filter((item) => item.status === "done")) {
+      doneIds.add(task.id);
+      // Finished outside the run, such as by hand: it's never worked on again (FR-AUTO-001).
+      const run = current(task.id);
+      if (run !== undefined && run.status !== "done" && run.status !== "running") {
+        update(task.id, { status: "done", reason: "Done outside this run." });
+      }
+    }
+    if (roadmap.length > 0 && roadmap.every((task) => task.status === "done")) return true;
+    for (const task of roadmap) {
+      const run = current(task.id);
+      if (run?.status === "running" || task.status === "done") continue;
+      // Someone works on it by hand: the run leaves it alone and never changes its status (FR-AUTO-057).
+      if (task.status === "in-progress" && (await ports.tasks.hasOpenChange(task.id))) continue;
+      // Left in progress by hand and nobody works on it now: taken back, and retried like a changed task.
+      const isTakenBack = task.status === "in-progress";
+      if (isTakenBack) takeBack(task);
+      if (run === undefined) {
+        contexts.set(task.id, contexts.get(task.id) ?? fallbackContext(task));
+        state = { ...state, tasks: [...state.tasks, newTaskRun(task, "waiting", null, task.addedForTask)] };
+        continue;
+      }
+      if (run.status === "done") {
+        // Done in this run, then set open again in the task list: it's new work, so the run takes it in again.
+        doneIds.delete(task.id);
+        update(task.id, { status: "waiting", dependsOn: task.dependsOn, reason: null, retriedAfter: run.attempt });
+        continue;
+      }
+      if (run.status === "open" || run.status === "skipped") {
+        // Put back by a limit, or skipped: it starts once what it waits for is done.
+        update(task.id, { status: "waiting", dependsOn: task.dependsOn, reason: null });
+        continue;
+      }
+      if (run.status !== "blocked" && run.status !== "needs-you") continue;
+      const mark = stopMarks.get(task.id);
+      const hasChanged =
+        isTakenBack || mark === undefined || mark.merged < mergedCount || mark.signature !== signatureOf(task);
+      if (!hasChanged) continue;
+      update(task.id, {
+        status: "waiting",
+        dependsOn: task.dependsOn,
+        reason: null,
+        question: null,
+        retriedAfter: run.attempt,
+      });
+      ports.tasks.setStatus(task.id, "open");
+    }
+    return false;
+  };
+
+  /** FR-AUTO-057: a task left in progress that nobody works on joins the run as open, and the report says so. */
+  const takeBack = (task: Task): void => {
+    ports.tasks.setStatus(task.id, "open");
+    const takenBack = state.takenBack ?? [];
+    if (takenBack.some((item) => item.taskId === task.id)) return;
+    state = { ...state, takenBack: [...takenBack, { taskId: task.id, title: task.title }] };
+  };
+
   /** FR-AUTO-053: the work of earlier runs, brought onto the run branch by luseen before any task starts. */
   const bringInEarlierRuns = async (): Promise<void> => {
     for (const earlier of input.earlierRuns ?? []) {
       if (isStopped() || isLimitReached) return;
-      const message = `Bring in run ${earlier.runId}: tasks ${earlier.taskIds.map((id) => `#${id}`).join(", ")}`;
+      // FR-AUTO-061: after waiting for a usage limit, only the runs not brought in yet are tried again.
+      const saved = (state.earlierRuns ?? []).find((run) => run.runId === earlier.runId);
+      if (saved !== undefined && saved.result !== "waiting") continue;
+      const message = bringInMessage(earlier);
       const merged = await ports.git.mergeIntoRun(earlier.branch, message);
       if (merged.isMerged) {
         setEarlierRun(earlier.runId, { result: "merged", reason: null });
@@ -748,11 +937,32 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
         );
       }
     }
-    if (running.size === 0) break;
-    const isAnyAsking = state.tasks.some((run) => run.status === "needs-you");
-    await Promise.race([...running.values(), ...(isAnyAsking ? [ports.pause(ANSWER_POLL_MS)] : [])]);
-    if (isAnyAsking && canStartMore) await takeAnswers();
+    if (running.size > 0) {
+      const isAnyAsking = state.tasks.some((run) => run.status === "needs-you");
+      await Promise.race([...running.values(), ...(isAnyAsking ? [ports.pause(ANSWER_POLL_MS)] : [])]);
+      if (isAnyAsking && canStartMore) await takeAnswers();
+      continue;
+    }
+    // FR-AUTO-060: without --keep-going, or once stopped, the run ends when nothing is running.
+    if (state.keepGoing !== true || isStopped()) break;
+    // Read through a function: agents running in other tasks set it.
+    if (hasReachedLimit()) {
+      await waitForLimit();
+      continue;
+    }
+    await takeAnswers();
+    if (await refreshRoadmap()) {
+      isRoadmapDone = true;
+      break;
+    }
+    if (readyTasks(state.tasks, doneIds, 1).length > 0) {
+      await setWaiting(null);
+      continue;
+    }
+    await setWaiting({ reason: idleReason(state.tasks), until: null });
+    await rest(IDLE_CHECK_MS);
   }
+  if (state.waiting !== undefined && state.waiting !== null) state = { ...state, waiting: null };
 
   // Tasks that never started keep their status in the task list. Those waiting for an answer keep waiting.
   const wasCutShort = isStopped() || isLimitReached;
@@ -772,7 +982,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     spentUsd,
     limitResetsAt,
     finishedAt: ports.now().toISOString(),
-    outcome: decideOutcome(state.tasks, isStopped(), isLimitReached),
+    outcome: isRoadmapDone ? "completed" : decideOutcome(state.tasks, isStopped(), isLimitReached),
   };
   await ports.saveState(state);
   return state;

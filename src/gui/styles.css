@@ -1995,6 +1995,12 @@ details > summary {
   font-variant-numeric: tabular-nums;
 }
 
+/* FR-GUI-093: a run that keeps going says why it starts no agent now. */
+.run-waiting {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
 /* FR-GUI-058, FR-GUI-059: search, filter and "Jump to latest" over output and transcripts. */
 .view-tools {
   display: flex;

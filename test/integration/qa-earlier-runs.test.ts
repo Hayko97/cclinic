@@ -149,7 +149,7 @@ describe("QA: earlier runs brought in before tasks start", () => {
     expect(state.tasks.find((run) => run.taskId === 3)?.status).toBe("done");
   });
 
-  it("FR-AUTO-053: a run whose own tasks all failed, but which brought in an earlier run, has no task merged into it", async () => {
+  it("FR-AUTO-058: a run whose own tasks all failed, but which brought in an earlier run, brings that run in with it", async () => {
     const root = repository();
     roadmap(root, planned("a"), planned("b"));
     markDone(root, 1);
@@ -160,7 +160,42 @@ describe("QA: earlier runs brought in before tasks start", () => {
     git(root, "checkout", "-q", "main");
     const harness = agentHarness({ rules: happyRules([2]) });
     expect(await auto(root, harness)).toBe(0);
-    expect(stateOf(root).earlierRuns?.map((run) => run.runId)).toEqual(["20261101-100000"]);
+    expect(stateOf(root).earlierRuns?.map((run) => [run.runId, run.taskIds, run.carries])).toEqual([
+      ["20261102-100000", [1], ["20261101-100000"]],
+    ]);
+  });
+
+  it("TC-AUTO-103: a run that already integrated two conflicting runs is brought in alone, cleanly, with no agent", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"), planned("c", ["a", "b"]));
+    markDone(root, 1, 2);
+    const first = earlierRun(root, "20261101-100000", 1, writes({ "src/shared.txt": "one\n" }));
+    const second = earlierRun(root, "20261102-100000", 2, writes({ "src/shared.txt": "two\n" }));
+    // Run C brought in A, then integrated B's conflict, and merged no task of its own.
+    git(root, "checkout", "-q", "-b", "luseen/auto/20261103-100000/run", "main");
+    git(root, "merge", "-q", "--no-ff", "-m", "Bring in run 20261101-100000: tasks #1", first);
+    spawnSync("git", ["merge", "-q", "--no-ff", "--no-commit", second], { cwd: root });
+    writeFileSync(path.join(root, "src/shared.txt"), "one\ntwo\n");
+    git(root, "add", "src/shared.txt");
+    git(root, "commit", "-q", "-m", "Bring in run 20261102-100000: tasks #2");
+    git(root, "checkout", "-q", "main");
+    const harness = agentHarness({ rules: happyRules([3]) });
+    expect(await auto(root, harness, { dryRun: true, json: true })).toBe(0);
+    const { plan } = JSON.parse(harness.output.out.trim()) as { plan: string };
+    expect(plan).toContain(
+      "luseen/auto/20261103-100000/run (tasks #1, #2), bringing in runs 20261101-100000, 20261102-100000 with it",
+    );
+    expect(plan).not.toContain("luseen/auto/20261101-100000/run");
+    expect(plan).not.toContain("luseen/auto/20261102-100000/run");
+    expect(await auto(root, harness)).toBe(0);
+    const state = stateOf(root);
+    expect(state.earlierRuns?.map((run) => [run.runId, run.taskIds, run.carries, run.result])).toEqual([
+      ["20261103-100000", [1, 2], ["20261101-100000", "20261102-100000"], "merged"],
+    ]);
+    expect(harness.calls().some((call) => call.prompt.includes(INTEGRATION))).toBe(false);
+    expect(git(root, "show", `${state.runBranch}:src/shared.txt`)).toBe("one\ntwo");
+    const report = readFileSync(path.join(root, ".luseen/auto", state.runId, "report.md"), "utf8");
+    expect(report).toContain("bringing in runs 20261101-100000, 20261102-100000 with it");
   });
 
   it("FR-AUTO-054: three runs changing the same lines are integrated one after another, and cleaned up", async () => {

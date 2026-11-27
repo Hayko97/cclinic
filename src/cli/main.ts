@@ -270,6 +270,7 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
     .option(
       ...limitOption("--max-attempts <n>", "failed attempts at one task before it asks you", AUTO_LIMITS.attempts),
     )
+    .option("--keep-going", "keep working until every task is done or you stop it, waiting when nothing can go on")
     .option("-y, --yes", "skip the confirmation prompt")
     .option("--dry-run", "check everything and show the plan, without starting the run")
     .option("--commit", "commit the project first without asking, when it isn't committed")

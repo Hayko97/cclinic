@@ -628,8 +628,8 @@ describe("QA: GUI limits and Continue", () => {
     const { page, jobs } = await openGui(setup);
     expect(await page.evaluate(() => /\$\d/.test(document.body.innerText))).toBe(false);
     const { preview, run } = await continueAndRun(page, jobs);
-    expect(preview).toEqual(["auto", "--roadmap=1", "--developers=3", "--dry-run", "--json"]);
-    expect(run).toEqual(["auto", "--roadmap=1", "--developers=3", "--yes", "--json"]);
+    expect(preview).toEqual(["auto", "--roadmap=1", "--developers=3", "--keep-going", "--dry-run", "--json"]);
+    expect(run).toEqual(["auto", "--roadmap=1", "--developers=3", "--keep-going", "--yes", "--json"]);
     await page.locator('[data-frame="roadmap-1"] [data-action="open-roadmap"]').click();
     await page.locator("#panel-body .past-runs").waitFor();
     expect(await page.evaluate(() => /\$\d/.test(document.body.innerText))).toBe(false);
