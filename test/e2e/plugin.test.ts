@@ -106,11 +106,12 @@ describe("session-link with the plugin's tool names", () => {
 describe("luseen mcp in a project that isn't set up", () => {
   it("TC-PLUG-008 and TC-MCP-004: starts with only workflow_status, which names /luseen:init", async () => {
     const root = makeTempFolder();
+    writeProject(root, { "src/a.ts": "export const a = 1;\n" });
     const { client, call } = await connect(root);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual(["workflow_status"]);
     const status = await call("workflow_status");
-    expect(status).toMatchObject({ status: "ok", change: null });
+    expect(status).toMatchObject({ status: "ask-user", setup: "existing" });
     expect(String(status["message"])).toContain("isn't set up");
     expect(String(status["message"])).toContain("/luseen:init");
     await client.close();

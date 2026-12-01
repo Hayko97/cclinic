@@ -130,16 +130,13 @@ type Uncommitted = {
 };
 const uncommittedOf = (status: Record<string, unknown>) => status["uncommitted"] as Uncommitted;
 
-/** An open change with no task at `qa`, with `a.ts` and `b.ts` uncommitted of its own. */
+/**
+ * An open change with no task at `qa`, with `a.ts` and `b.ts` uncommitted of its own. It changes no behaviour, since an
+ * approved spec saves a change as a task (FR-MCP-069).
+ */
 async function openAtQa(root: string, answers: string[] | null, name?: string) {
-  const connection = await connect(root, answers === null ? null : ["approve", ...answers], name);
-  await connection.call("workflow_begin", { changeType: "feature", spec: SPEC });
-  if (answers === null) {
-    // No elicitation: G1 waits for `luseen approve`.
-    await connection.call("workflow_advance", { to: "implement" });
-    await answerWaiting(root, "approve");
-  }
-  await connection.call("workflow_advance", { to: "implement" });
+  const connection = await connect(root, answers, name);
+  await connection.call("workflow_begin", { changeType: "no-behaviour", spec: SPEC });
   await connection.call("workflow_advance", { to: "qa" });
   write(root, "a.ts");
   write(root, "b.ts");
@@ -313,7 +310,7 @@ describe("QA: the end question with the change's own files (FR-MCP-067)", () => 
     mkdirSync(path.join(root, ".luseen/tasks.db"));
     const reply = await call("workflow_begin", { changeType: "bug", spec: SPEC });
     expect(reply).toMatchObject({ isError: true });
-    expect(saved(root)).toMatchObject({ status: "open", step: "qa", changeType: "feature" });
+    expect(saved(root)).toMatchObject({ status: "open", step: "qa", changeType: "no-behaviour" });
     expect(existsSync(path.join(folder(root), "ended"))).toBe(false);
     expect(String(reply["message"])).toContain("The task couldn't be saved, so nothing changed");
   });
@@ -379,19 +376,10 @@ describe("QA: the end-files question as a card (FR-MCP-059, FR-MCP-061, FR-MCP-0
 
   async function cardAnswered(label: string) {
     const { root } = makeRepo("", { ".claude/settings.json": JSON.stringify({ hooks: { PostToolUse: [CARD_HOOK] } }) });
-    const { call } = await connect(root, ["approve"], "claude-code");
-    await call("workflow_begin", { changeType: "feature", spec: SPEC });
+    const { call } = await connect(root, [], "claude-code");
+    // No behaviour change, so no approval saves it as a task before the question (FR-MCP-069).
+    await call("workflow_begin", { changeType: "no-behaviour", spec: SPEC });
     await hook(root, "mcp__luseen__workflow_status");
-    // G1 by card, then answered.
-    const g1 = await call("workflow_advance", { to: "implement" });
-    const g1Question = (g1["card"] as { questions: { question: string }[] }).questions[0]?.question ?? "";
-    writeFileSync(transcriptOf(root), `${transcriptEntry({ [g1Question]: "Approve" })}\n`);
-    await hook(root, "AskUserQuestion", {
-      tool_use_id: CARD_ID,
-      tool_input: { questions: [] },
-      tool_response: { questions: [], answers: { [g1Question]: "Approve" } },
-    });
-    await call("workflow_advance", { to: "implement" });
     write(root, "a.ts");
     write(root, "b.ts");
     await call("workflow_status");
@@ -429,7 +417,7 @@ describe("QA: the end-files question as a card (FR-MCP-059, FR-MCP-061, FR-MCP-0
     const reply = await call("workflow_begin", { changeType: "bug", spec: SPEC });
     expect(reply).toMatchObject({ isError: true });
     expect(String(reply["message"])).toContain("a.ts, b.ts");
-    expect(saved(root)).toMatchObject({ status: "open", changeType: "feature", pending: null });
+    expect(saved(root)).toMatchObject({ status: "open", changeType: "no-behaviour", pending: null });
   });
 });
 

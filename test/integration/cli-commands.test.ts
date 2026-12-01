@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, symlink
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirm, select } from "@inquirer/prompts";
+import { CANCEL_SYMBOL, confirm, select } from "@clack/prompts";
 import { createAnthropicApiProvider, type ApiClient } from "../../src/adapters/llm/anthropic-api.js";
 import { createClaudeCliProvider } from "../../src/adapters/llm/claude-cli.js";
 import { runEnvironmentAgent } from "../../src/adapters/llm/environment-agent.js";
@@ -21,7 +21,13 @@ import { EFFORT_OPTIONS, MODEL_OPTIONS } from "../../src/core/models.js";
 import { moduleSummarySchema } from "../../src/core/schemas.js";
 import { FakeLlm, makeTempFolder, silentLogger, writeProject } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ select: vi.fn(), confirm: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const selectMock = vi.mocked(select);
 const confirmMock = vi.mocked(confirm);
 
@@ -152,18 +158,18 @@ describe("model selection", () => {
   it("TC-MODEL-006: every option has its label and hint, and the current choice is preselected", async () => {
     for (const option of MODEL_OPTIONS) {
       const choice = menuChoices(MODEL_OPTIONS).find((item) => item.value === option.value);
-      expect(choice?.name).toContain(option.label);
-      expect(choice?.name).toContain(option.hint);
+      expect(choice?.label).toContain(option.label);
+      expect(choice?.hint).toContain(option.hint);
     }
     expect(menuChoices(EFFORT_OPTIONS)).toHaveLength(5);
     selectMock.mockResolvedValueOnce("sonnet").mockResolvedValueOnce("medium");
     await runModelCommand({}, harness().context);
-    expect(selectMock.mock.calls[0]?.[0]).toMatchObject({ default: "sonnet" });
-    expect(selectMock.mock.calls[1]?.[0]).toMatchObject({ default: "medium" });
+    expect(selectMock.mock.calls[0]?.[0]).toMatchObject({ initialValue: "sonnet" });
+    expect(selectMock.mock.calls[1]?.[0]).toMatchObject({ initialValue: "medium" });
   });
 
   it("TC-MODEL-007: cancelling a menu saves nothing", async () => {
-    selectMock.mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "ExitPromptError" }));
+    selectMock.mockResolvedValueOnce(CANCEL_SYMBOL);
     const test = harness();
     await expect(runModelCommand({}, test.context)).rejects.toBeInstanceOf(CancelledError);
     expect(existsSync(path.join(test.environment["XDG_CONFIG_HOME"] ?? "", "luseen"))).toBe(false);
@@ -281,10 +287,10 @@ describe("the environment step", () => {
     const declined = await environmentRun([true, false]);
     expect(declined.started).toEqual([]);
     expect(declined.test.stdout()).toContain("Use the local-env skill");
-    const prompt = confirmMock.mock.calls[1]?.[0] as { message: string; default: boolean };
+    const prompt = confirmMock.mock.calls[1]?.[0] as { message: string; initialValue: boolean };
     expect(prompt.message).toContain("create files in .luseen/environment");
     expect(prompt.message).toContain("run this project's code");
-    expect(prompt.default).toBe(true);
+    expect(prompt.initialValue).toBe(true);
 
     const accepted = await environmentRun([true, true]);
     expect(accepted.started).toHaveLength(1);
@@ -335,8 +341,8 @@ describe("confirmation and output", () => {
     selectMock.mockResolvedValueOnce("sonnet");
     const test = harness();
     await runGenerate(project(), options({ model: true }), test.context);
-    expect(selectMock.mock.calls[0]?.[1]).toEqual({ output: process.stderr });
-    expect(confirmMock.mock.calls[0]?.[1]).toEqual({ output: process.stderr });
+    expect(selectMock.mock.calls[0]?.[0].output).toBe(process.stderr);
+    expect(confirmMock.mock.calls[0]?.[0].output).toBe(process.stderr);
     expect(test.stdout()).not.toContain("sent to Anthropic");
     expect(test.stdout()).toContain("Documents written");
   });

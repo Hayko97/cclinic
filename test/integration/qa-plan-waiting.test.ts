@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { input } from "@inquirer/prompts";
+import { text } from "@clack/prompts";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
@@ -24,8 +24,14 @@ import {
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
-const inputMock = vi.mocked(input);
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
+const inputMock = vi.mocked(text);
 
 const WAIT = { timeout: 30_000, interval: 100 };
 const SLOW = 120_000;

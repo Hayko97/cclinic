@@ -83,3 +83,4 @@ Test cases for automation testers. Start each automated test's name with its `TC
 | TC-CLI-084 | FR-CLI-040 | e2e | An empty folder with only `.git`, no TTY, and the fake claude | Run `luseen --yes` | Exit 2 with the "Nothing to analyse in <path>" message naming `luseen` and `luseen gui`; the fake claude is never invoked |
 | TC-CLI-085 | FR-CLI-040 | e2e | An empty folder | Run `luseen --dry-run --json` | Exit 0; the JSON has `"empty": true` and 0 files; nothing is written |
 | TC-CLI-086 | FR-CLI-040 | integration | An empty folder in a fake TTY | Run `luseen` and answer no; then run it again and answer yes | No creates nothing and exits 0; yes starts a new-project session at `brief` |
+| TC-CLI-087 | FR-CLI-001 | e2e | — | Run `luseen help` | It lists `install` and `uninstall` with the other commands |

@@ -3,7 +3,7 @@
  * FR-PLAN-007, FR-PLAN-009, FR-PLAN-044 to FR-PLAN-046; mcp-server FR-MCP-007, FR-MCP-046).
  */
 import { ASK_TOOL_NAME, BRIEF_TOOL_NAME, PLAN_DRIVEN_TOOL_NAMES } from "../core/constants/agents.js";
-import { UsageError } from "../core/errors.js";
+import { AgentSessionError, UsageError } from "../core/errors.js";
 import {
   briefProposeInputSchema,
   checkBrief,
@@ -14,6 +14,7 @@ import {
   planBeginInputSchema,
   planIdInputSchema,
   planProposeInputSchema,
+  planResumeInputSchema,
   planSuggestInputSchema,
   PROPOSAL_ANSWERS,
   renderPlanContext,
@@ -21,6 +22,13 @@ import {
   type Holder,
   type PlanSession,
 } from "../core/planning.js";
+import {
+  approveBrief,
+  describeNextProjectStep,
+  nextProjectStep,
+  saveProjectRoadmap,
+  type ProjectPorts,
+} from "./new-project.js";
 import {
   approveProposal,
   cancelSession,
@@ -36,7 +44,14 @@ export interface PlanToolPorts extends DecisionPorts {
    * proposals. `driven`: the server of one session a luseen process drives, which shows proposals itself.
    */
   readonly mode:
-    { readonly kind: "host" } | { readonly kind: "driven"; readonly planId: string; readonly isNewProject: boolean };
+    | { readonly kind: "host"; readonly isNewProject: boolean }
+    | { readonly kind: "driven"; readonly planId: string; readonly isNewProject: boolean };
+  /** onboarding FR-ONB-019: a new project set up from Claude Code, whose session runs each step itself. */
+  readonly project: {
+    readonly ports: ProjectPorts;
+    readonly version: string;
+    isEmptyFolder(): Promise<boolean>;
+  };
   /** This server's process, as the holder of the sessions it begins or resumes. */
   readonly holder: Holder;
   readonly overviewPath: string;
@@ -46,6 +61,9 @@ export interface PlanToolPorts extends DecisionPorts {
 }
 
 type Reply = Awaited<ReturnType<WorkflowTool["run"]>>;
+
+const HOST_ASK_LINE =
+  "In Claude Code, ask your questions with your own question tool (AskUserQuestion); plan_ask isn't offered here.";
 
 function reply(status: string, message: string, extra: Record<string, unknown> = {}): Reply {
   return { text: JSON.stringify({ status, message, ...extra }), isError: false };
@@ -112,6 +130,46 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
     }
   };
 
+  /** Runs a step, turning a refusal into the tool's error, so the agent can tell the user. */
+  const answered = async (step: () => Promise<Reply>): Promise<Reply> => {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof UsageError || error instanceof AgentSessionError) return refused(error.message);
+      throw error;
+    }
+  };
+
+  /** FR-ONB-019: asks the user about the brief in Claude Code; on approval, says what to do next. */
+  const decideBrief = async (planId: string, markdown: string): Promise<Reply> => {
+    const asked = await ports.askUser({
+      question: `Approve this brief? luseen saves it as README.md, then sets up the project with no other question.\n\n${markdown.trim()}`,
+      answers: PROPOSAL_ANSWERS,
+    });
+    if (asked.kind === "unsupported") {
+      return reply(
+        "waiting-for-approval",
+        'The brief is saved as waiting. Ask the user to approve it in the GUI (run "npx luseen gui"), then call plan_status.',
+      );
+    }
+    if (asked.kind === "declined" || asked.answer === "keep chatting")
+      return reply("waiting", "The user wants to keep talking. The brief stays waiting; ask what to change.");
+    return answered(async () => {
+      if (asked.answer === "cancel") {
+        const cancelled = await cancelSession(ports, planId, {
+          pid: ports.holder.pid,
+          isRunning: (pid) => ports.isRunning(pid),
+        });
+        return reply("cancelled", cancelled.message);
+      }
+      const saved = await approveBrief(ports.project.ports, planId);
+      return reply(
+        "approved",
+        `${saved}\n\n${await nextProjectStep(ports.project.ports, planId, ports.project.version)}`,
+      );
+    });
+  };
+
   const tools: WorkflowTool[] = [
     {
       name: "plan_begin",
@@ -120,7 +178,23 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
       inputSchema: planBeginInputSchema,
       run: async (input) => {
         const { target, request } = planBeginInputSchema.parse(input);
-        const roadmapId = target.kind === "new-roadmap" ? null : target.roadmapId;
+        const isBeforeSetup = ports.mode.kind === "host" && ports.mode.isNewProject;
+        // FR-ONB-021: before setup, only a new project is planned (QA run 2, DEF-4).
+        if (isBeforeSetup && target.kind !== "new-project")
+          return refused("This folder isn't set up yet, so only a new project can be planned here.");
+        if (target.kind === "new-project") {
+          // FR-ONB-019: an open setup is named first, so it's resumed (QA run 2, DEF-5).
+          const open = (await ports.records.list()).sessions.find(
+            (session) => session.status === "open" && session.target.kind === "new-project",
+          );
+          if (open !== undefined)
+            return refused(
+              `A new project's setup is already open in planning session ${open.id}. Call plan_resume with it.`,
+            );
+          if (!isBeforeSetup || !(await ports.project.isEmptyFolder()))
+            return refused("A new project starts only in an empty folder that isn't set up.");
+        }
+        const roadmapId = target.kind === "new-roadmap" || target.kind === "new-project" ? null : target.roadmapId;
         if (roadmapId !== null && !ports.readContext().overview.roadmaps.some((roadmap) => roadmap.id === roadmapId)) {
           return refused(`Roadmap ${roadmapId} doesn't exist.`);
         }
@@ -138,7 +212,7 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
         );
         return reply("ok", `Planning session ${session.id} started.`, {
           planId: session.id,
-          context: context(session),
+          context: target.kind === "new-project" ? `${context(session)}\n\n${HOST_ASK_LINE}` : context(session),
         });
       },
     },
@@ -146,15 +220,26 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
       name: "plan_resume",
       description:
         "Continues a planning session, when this conversation is one (it was resumed with claude --resume). Returns its target and any waiting proposal.",
-      inputSchema: planIdInputSchema,
+      inputSchema: planResumeInputSchema,
       run: async (input) => {
-        const { planId } = planIdInputSchema.parse(input);
+        const { planId, designDone } = planResumeInputSchema.parse(input);
         const taken = await takeSessionHold(ports, planId, ports.holder, (pid) => ports.isRunning(pid));
         if (typeof taken === "string") return refused(taken);
         return reply("ok", `You hold planning session ${planId} now.`, {
           planId,
           context: context(taken),
           waitingProposal: taken.proposal === null ? null : renderWaitingProposal(taken.proposal, taken.target),
+          // FR-ONB-019: a new project's setup goes on from where it stopped.
+          ...(taken.project === null || ports.mode.kind !== "host"
+            ? {}
+            : {
+                nextStep: await describeNextProjectStep(
+                  ports.project.ports,
+                  planId,
+                  ports.project.version,
+                  designDone === true,
+                ),
+              }),
         });
       },
     },
@@ -245,7 +330,15 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
         if (ports.mode.kind === "driven") {
           return reply("shown", "The proposal is accepted and shown to the user with your reply. End your turn now.");
         }
-        return decide(waiting);
+        if (waiting.project === null) return decide(waiting);
+        // FR-PLAN-053, FR-ONB-019: approving the brief approved the first roadmap.
+        return answered(async () => {
+          const saved = await saveProjectRoadmap(ports.project.ports, ports, planId);
+          return reply(
+            "saved",
+            `${saved}\n\n${await nextProjectStep(ports.project.ports, planId, ports.project.version)}`,
+          );
+        });
       },
     },
     {
@@ -272,13 +365,16 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
               : { ...current.project, brief: { markdown: markdown.trim(), hasScreens, proposedAt: ports.now() } },
           updatedAt: ports.now(),
         }));
-        return reply("shown", "The brief is accepted and shown to the user with your reply. End your turn now.");
+        if (ports.mode.kind === "driven")
+          return reply("shown", "The brief is accepted and shown to the user with your reply. End your turn now.");
+        return decideBrief(planId, markdown);
       },
     },
   ];
   const { mode } = ports;
-  // FR-PLAN-027: in Claude Code, the PM asks with Claude Code's own question tool.
-  if (mode.kind === "host") return tools.filter((tool) => tool.name !== BRIEF_TOOL_NAME && tool.name !== ASK_TOOL_NAME);
+  // FR-PLAN-027: in Claude Code, the PM asks with Claude Code's own question tool; FR-ONB-021: only an empty folder takes a brief.
+  if (mode.kind === "host")
+    return tools.filter((tool) => tool.name !== ASK_TOOL_NAME && (mode.isNewProject || tool.name !== BRIEF_TOOL_NAME));
   // FR-MCP-048: only a new project's server offers brief_propose.
   const offered: readonly string[] = [
     ...PLAN_DRIVEN_TOOL_NAMES,

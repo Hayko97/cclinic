@@ -296,9 +296,14 @@ describe("committed work and the commit (FR-MCP-050, FR-MCP-056, FR-MCP-068)", (
 describe("starting new work while a change has its own uncommitted files (FR-MCP-067)", () => {
   async function openWithFiles(answers: string[], taskId?: number) {
     const root = makeProject(taskId === undefined ? 0 : taskId);
-    const { call, asked } = await connect(root, ["approve", ...answers]);
-    await call("workflow_begin", { changeType: "feature", spec: SPEC, ...(taskId === undefined ? {} : { taskId }) });
-    await call("workflow_advance", { to: "implement" });
+    // Without a task, it changes no behaviour, since an approved spec saves a change as a task (FR-MCP-069).
+    const { call, asked } = await connect(root, taskId === undefined ? answers : ["approve", ...answers]);
+    await call("workflow_begin", {
+      changeType: taskId === undefined ? "no-behaviour" : "feature",
+      spec: SPEC,
+      ...(taskId === undefined ? {} : { taskId }),
+    });
+    if (taskId !== undefined) await call("workflow_advance", { to: "implement" });
     await call("workflow_advance", { to: "qa" });
     write(root, "a.ts");
     write(root, "b.ts");

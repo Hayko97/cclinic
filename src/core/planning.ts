@@ -986,10 +986,13 @@ export function checkProposal(
 
 /** FR-PLAN-044: the target and the user's request in their words, for the session list. */
 export const planBeginInputSchema = z.strictObject({
-  target: planTargetSchema,
+  /** `new-project` only in an empty folder (onboarding FR-ONB-019). */
+  target: sessionTargetSchema,
   request: z.string().trim().min(1),
 });
 export const planIdInputSchema = z.strictObject({ planId: planIdSchema });
+/** onboarding FR-ONB-019: `designDone` once Claude Code has run a new project's design step. */
+export const planResumeInputSchema = planIdInputSchema.extend({ designDone: z.boolean().optional() });
 /** FR-PLAN-007 */
 export const planSuggestInputSchema = z.strictObject({
   planId: planIdSchema,

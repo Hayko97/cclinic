@@ -14,7 +14,13 @@ import { newPlanSession, type RoadmapProposal } from "../../src/core/planning.js
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 
 const WAIT = { timeout: 30_000, interval: 100 };
 const SLOW = 90_000;

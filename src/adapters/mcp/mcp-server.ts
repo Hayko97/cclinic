@@ -44,6 +44,8 @@ export interface McpConnection {
   /** FR-MCP-059: the name the client gave when it connected, such as `claude-code`. */
   clientName(): string | undefined;
   addTool(tool: ToolDefinition): void;
+  /** onboarding FR-ONB-018: the host is told the tool list changed. */
+  removeTool(name: string): void;
   addResource(resource: ResourceDefinition): void;
   /** Connects over stdio, or over the transport given, such as an in-memory one in tests. */
   connect(transport?: Transport): Promise<void>;
@@ -59,7 +61,8 @@ function textOf(value: unknown): string | null {
 }
 
 export function createMcpServer(info: { readonly name: string; readonly version: string }): McpConnection {
-  const server = new McpServer(info, { capabilities: { tools: {}, resources: {} } });
+  const server = new McpServer(info, { capabilities: { tools: { listChanged: true }, resources: {} } });
+  const registered = new Map<string, { remove(): void }>();
   const closed = new Promise<void>((resolve) => {
     server.server.onclose = resolve;
   });
@@ -95,7 +98,7 @@ export function createMcpServer(info: { readonly name: string; readonly version:
     },
     clientName: () => server.server.getClientVersion()?.name,
     addTool: (tool) => {
-      server.registerTool(
+      const handle = server.registerTool(
         tool.name,
         { description: tool.description, inputSchema: tool.inputSchema },
         async (input: unknown) => {
@@ -103,6 +106,11 @@ export function createMcpServer(info: { readonly name: string; readonly version:
           return { content: [{ type: "text", text: reply.text }], isError: reply.isError };
         },
       );
+      registered.set(tool.name, handle);
+    },
+    removeTool: (name) => {
+      registered.get(name)?.remove();
+      registered.delete(name);
     },
     addResource: (resource) => {
       const metadata = { description: resource.description, mimeType: "text/markdown" };

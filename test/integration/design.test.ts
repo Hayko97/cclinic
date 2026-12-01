@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSy
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "@clack/prompts";
 import { runEnvironmentAgent } from "../../src/adapters/llm/environment-agent.js";
 import { installSkills } from "../../src/adapters/storage/skill-installer.js";
 import type { CommandContext } from "../../src/cli/command-context.js";
@@ -11,7 +11,13 @@ import { setUpDesignAfterGenerate, type DesignAfterGenerateInput } from "../../s
 import { createReporter } from "../../src/cli/reporter.js";
 import { makeTempFolder, writeProject } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const confirmMock = vi.mocked(confirm);
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -111,7 +117,7 @@ describe("design step after generation", () => {
     const question = confirmMock.mock.calls[0]?.[0];
     expect(question?.message).toContain("research the web");
     expect(question?.message).toContain(".luseen/design");
-    expect(question?.default).toBe(true);
+    expect(question?.initialValue).toBe(true);
 
     confirmMock.mockResolvedValueOnce(true);
     const agreed = harness();

@@ -9,6 +9,8 @@ import { ARGV_OFFSET } from "../core/constants/terminal.js";
 import { SESSION_LINK_COMMAND } from "../core/constants/workflow.js";
 import { APPROVERS } from "../core/workflow.js";
 import {
+  CancelledError,
+  ClaudeCommandError,
   EXIT_CODES,
   exitCodeFor,
   RESUME_HINT,
@@ -21,6 +23,7 @@ import {
 import { runDesignCommand, type DesignCommandOptions } from "./design-command.js";
 import { runEnvironmentCommand, type EnvironmentCommandOptions } from "./environment-command.js";
 import { runGenerate, type CommandContext, type GenerateOptions } from "./generate-command.js";
+import { runInstall, runUninstall, type InstallOptions, type UninstallOptions } from "./install-command.js";
 import { commandHelp, GUIDE_TEXT, HELP_HOW_IT_WORKS } from "./guide.js";
 import { collect, integerInRange, oneOf, planId, positiveId, positiveNumber } from "./options.js";
 import {
@@ -31,6 +34,7 @@ import {
   type ModelCommandOptions,
   type SkillsCommandOptions,
 } from "./other-commands.js";
+import { isRailWanted, showCancelled } from "./rail.js";
 import { createReporter, type ColorMode, type Reporter } from "./reporter.js";
 import { runAutoCommand, type AutoOptions } from "./auto-command.js";
 import { runPlanCommand, type PlanOptions } from "./plan-command.js";
@@ -180,6 +184,30 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
           context,
         ),
       );
+    });
+
+  program
+    .command("install")
+    .description("Set up luseen for every Claude Code session on this machine, without using any Claude usage")
+    .option("-y, --yes", "don't ask; keep the saved default model, or use the built-in one")
+    .option("--json", "print the result as JSON")
+    .option("-q, --quiet", "show only errors and the final result")
+    .option("-m, --model <value>", "save this model as the default")
+    .option("--effort <value>", "save this reasoning level as the default")
+    .addHelpText("after", commandHelp("luseen install", "npx luseen install --yes --model opus"))
+    .action(async (options: InstallOptions) => {
+      await runInstall(options, context);
+    });
+
+  program
+    .command("uninstall")
+    .description("Remove luseen from Claude Code. Projects keep their own setup")
+    .option("-y, --yes", "skip the confirmation prompt")
+    .option("--json", "print the result as JSON")
+    .option("-q, --quiet", "show only errors and the final result")
+    .addHelpText("after", commandHelp("luseen uninstall", "luseen uninstall --yes"))
+    .action(async (options: UninstallOptions) => {
+      await runUninstall(options, context);
     });
 
   program
@@ -377,7 +405,8 @@ function reportFailure(error: unknown, code: number, isJson: boolean, reporter: 
   const message = error instanceof Error ? error.message : String(error);
   const problems = error instanceof ValidationFailedError ? error.problems : [];
   const hint = error instanceof LlmError && !message.includes(RESUME_HINT) ? ` ${RESUME_HINT}` : "";
-  const isExpected = code !== EXIT_CODES.internal || error instanceof TaskDatabaseError;
+  const isExpected =
+    code !== EXIT_CODES.internal || error instanceof TaskDatabaseError || error instanceof ClaudeCommandError;
 
   reporter.error(`${isExpected ? message : `Something unexpected went wrong: ${message}`}${hint}`);
   for (const problem of problems) reporter.notice(`  - ${problem}`);
@@ -448,7 +477,9 @@ async function main(): Promise<void> {
       }
     } else {
       exitCode = signalCode ?? exitCodeFor(error);
-      reportFailure(error, exitCode, flags.json, reporter);
+      // FR-ONB-013: in the rail, a cancelled question ends it with "Cancelled.".
+      if (error instanceof CancelledError && isRailWanted(flags)) showCancelled(error.message);
+      else reportFailure(error, exitCode, flags.json, reporter);
     }
   }
   process.exitCode = signalCode ?? exitCode;

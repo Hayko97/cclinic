@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { select } from "@inquirer/prompts";
+import { select } from "@clack/prompts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -17,7 +17,13 @@ import { UsageError } from "../../src/core/errors.js";
 import { newPlanSession, roadmapRequest, type PlanTarget, type RoadmapProposal } from "../../src/core/planning.js";
 import { makeTempFolder, writeProject } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const selectMock = vi.mocked(select);
 
 const output = { out: "" };

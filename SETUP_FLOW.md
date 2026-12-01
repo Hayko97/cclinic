@@ -4,6 +4,22 @@ A step-by-step guide to set up luseen on a **new project** or an **existing proj
 
 Source of truth: the specs in [`.luseen/sdd/specs/`](.luseen/sdd/specs/) and the code in [`src/cli/`](src/cli/). Related guides: [GUI_FLOW.md](GUI_FLOW.md), [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md), [PLANNING_FLOW.md](PLANNING_FLOW.md) and [AUTO_FLOW.md](AUTO_FLOW.md).
 
+## The quickest start: `npx luseen install`
+
+Once per machine, with Node.js 22.18+ and Claude Code logged in:
+
+```bash
+npx luseen install
+```
+
+It checks your machine, asks your default model, adds luseen's MCP server to Claude Code at user scope (`npx -y luseen@<version> mcp`) and adds a short marked section to `~/.claude/CLAUDE.md`. Then open a folder in Claude Code and type what you want to build:
+
+- **A folder with code:** Claude asks once, with the number of files and the estimated cost, then sets the project up and carries on with your prompt.
+- **An empty folder:** luseen's PM interviews you, writes the brief, the specs, the first roadmap and the design system, then offers the first task.
+- **A project already set up:** Claude follows the project's own `AGENTS.md`.
+
+`luseen doctor` shows whether the install is in place, and `luseen uninstall` removes it; projects keep their own setup. The paths below set up one project at a time, from the terminal, the GUI or the plugin.
+
 **Contents**
 
 1. [Which path is yours?](#1-which-path-is-yours)
@@ -603,6 +619,8 @@ flowchart TD
 
 | Command              | Does                                                                | Uses Claude |
 | -------------------- | ------------------------------------------------------------------- | ----------- |
+| `luseen install`     | Set up luseen for every Claude Code session on this machine         | no          |
+| `luseen uninstall`   | Remove luseen from Claude Code. Projects keep their own setup       | no          |
 | `luseen`             | Generate docs and specs, and install skills                         | yes         |
 | `luseen --dry-run`   | Show what would be scanned and the cost. Sends and writes nothing   | no          |
 | `luseen doctor`      | Check that everything is ready                                      | no          |

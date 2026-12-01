@@ -13,7 +13,7 @@
 | Architecture check | dependency-cruiser | ^18.7.2 | `package.json:48`, `.dependency-cruiser.cjs:3-41` |
 | Commit lint | commitlint config-conventional | ^21.2.4 | `package.json:42-43`, `commitlint.config.js:2` |
 | Library | commander | ^15.1.0 | `package.json:35` |
-| Library | @inquirer/prompts | ^8.7.5 | `package.json:34` |
+| Library | @clack/prompts (MIT) | ^1.9.0 | `package.json`. The terminal's questions and step rail (onboarding FR-ONB-011 to FR-ONB-015): arrow-key menus, intro, outro and log lines on stderr, maintained by the bombshell-dev team, with three small dependencies. It replaced @inquirer/prompts. Used only in `src/cli/menus.ts` and `src/cli/rail.ts` |
 | Library | @anthropic-ai/sdk | ^1.6.0 | `package.json:33` |
 | Library | zod | ^4.6.7 | `package.json:39` |
 | Library | pdfjs-dist | ^6.5.438 | `package.json:38` |

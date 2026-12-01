@@ -6,6 +6,9 @@ export const MS_PER_SECOND = 1000;
 export const MS_PER_MINUTE = 60_000;
 /** FR-AUTO-041: the longest plan-limit status kept; Claude Code's are short words such as `allowed` or `rejected`. */
 export const LIMIT_STATUS_MAX_CHARS = 40;
+/** onboarding FR-ONB-016: `luseen --dry-run --json` only scans, but a big project's file list takes room. */
+export const SETUP_ESTIMATE_TIMEOUT_MS = 2 * MS_PER_MINUTE;
+export const SETUP_ESTIMATE_MAX_BUFFER_BYTES = 64 * BYTES_PER_MIB;
 
 /** Command-line limits. Each can be changed with its flag. */
 export const LIMITS = {

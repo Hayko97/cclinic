@@ -8,6 +8,18 @@ luseen writes specs for your project, gives your coding agent the skills to work
 
 You need **Node.js 22.18+** and **Claude Code** logged in.
 
+### The easy way: once per machine
+
+```bash
+npx luseen install
+```
+
+Then open a folder in Claude Code (or the Claude desktop app) and type what you want to build. In a folder with code, Claude asks once, with the estimated cost, before writing its specs; in an empty folder, luseen's PM interviews you about the project. Then Claude carries on with your prompt through luseen's lifecycle.
+
+`luseen install` adds luseen's MCP server to Claude Code at user scope (`npx -y luseen@<version> mcp`) and a short marked section to `~/.claude/CLAUDE.md`. `luseen uninstall` removes both; your projects keep their own setup.
+
+### Or use the CLI per project
+
 ```bash
 npm install -g luseen
 claude auth login

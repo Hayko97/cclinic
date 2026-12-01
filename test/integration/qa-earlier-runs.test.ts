@@ -10,7 +10,13 @@ import type { RunState } from "../../src/core/automation.js";
 import { AUTO_AGENT_DENIED_TOOLS, AUTO_REQUIRED_SKILLS } from "../../src/core/constants/agents.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 
 const isTty = process.stdin.isTTY;
 beforeEach(() => {

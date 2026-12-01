@@ -7,7 +7,7 @@
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { input } from "@inquirer/prompts";
+import { text } from "@clack/prompts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { chromium, type Browser, type Page } from "@playwright/test";
@@ -21,8 +21,14 @@ import { answerLastMessage } from "../../src/core/planning.js";
 import { startTestGui, type TestGui } from "../support/gui.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
-const inputMock = vi.mocked(input);
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
+const inputMock = vi.mocked(text);
 
 const WAIT = { timeout: 30_000, interval: 100 };
 const SLOW = 120_000;

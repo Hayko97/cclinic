@@ -84,6 +84,8 @@ export interface TaskStore {
   removeDependency(taskId: number, dependsOnId: number): Task;
   savePlan(plan: RoadmapPlan): SavedPlan;
   setStatus(id: number, status: TaskStatus): Task;
+  /** mcp-server FR-MCP-071: an approved spec change refines its task's description and spec. */
+  refineTask(id: number, refined: { readonly description: string; readonly spec: string }): Task;
   removeTask(id: number): void;
   close(): void;
 }
@@ -193,7 +195,15 @@ export function openTaskStore(toolFolder: string, mode: OpenMode): TaskStore | u
     if (mode !== "create") return undefined;
     mkdirSync(toolFolder, { recursive: true });
   }
-  const database = new DatabaseSync(file, { readOnly: mode === "read" });
+  let database: DatabaseSync;
+  try {
+    database = new DatabaseSync(file, { readOnly: mode === "read" });
+  } catch (error) {
+    // Such as a folder in its place, or no permission to open it.
+    throw new TaskDatabaseError(`${file} can't be opened: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
   const version = checkVersion(database, file);
   if (version === 0) {
     if (mode !== "create") {
@@ -406,6 +416,14 @@ function createStore(database: DatabaseSync): TaskStore {
     setStatus: (id, status) => {
       requireTask(id);
       database.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, now(), id);
+      return requireTask(id);
+    },
+
+    refineTask: (id, refined) => {
+      requireTask(id);
+      database
+        .prepare("UPDATE tasks SET description = ?, spec = ?, updated_at = ? WHERE id = ?")
+        .run(refined.description, refined.spec, now(), id);
       return requireTask(id);
     },
 

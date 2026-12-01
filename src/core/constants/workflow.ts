@@ -12,6 +12,8 @@ export const UNCOMMITTED_WORK_EXCLUDED_PATHS: readonly string[] = [
 ];
 
 /** FR-MCP-020, FR-MCP-022: QA runs and code reviews per change, before it stops. */
+/** FR-MCP-071: `YYYY-MM-DD`, the start of an ISO timestamp. */
+export const ISO_DATE_LENGTH = 10;
 export const WORKFLOW_LIMITS = { qaRuns: 3, codeReviews: 3 } as const;
 
 /** A start command still running after this is a long-running server, and is left running. */

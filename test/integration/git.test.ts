@@ -5,7 +5,7 @@ import { copyFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "@clack/prompts";
 import { createPathFilter } from "../../src/adapters/discovery/file-walker.js";
 import { createRepository, detectGit, readRawHistory } from "../../src/adapters/git/git-repository.js";
 import { createCache, createDocumentStore, projectPaths, sha256 } from "../../src/adapters/storage/document-store.js";
@@ -17,7 +17,13 @@ import type { ExtractedFile, LlmRequest, ScannedFile } from "../../src/core/port
 import { moduleSummarySchema, projectDataSchema, specContentSchema } from "../../src/core/schemas.js";
 import { FakeLlm, makeTempFolder, silentLogger, writeProject } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ select: vi.fn(), confirm: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const NOW = new Date("2026-11-07T12:00:00Z");

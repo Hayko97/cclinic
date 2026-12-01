@@ -1,7 +1,7 @@
 /** `luseen plan` in-process, with a fake `claude` that keeps a transcript and calls the planning tools. */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { input, select } from "@inquirer/prompts";
+import { multiselect, select, text } from "@clack/prompts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
 import { openTaskStore, tasksDatabaseFile, type TaskStore } from "../../src/adapters/storage/task-store.js";
@@ -16,9 +16,16 @@ import {
 } from "../../src/core/planning.js";
 import { agentHarness, makeDocx, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const selectMock = vi.mocked(select);
-const inputMock = vi.mocked(input);
+const inputMock = vi.mocked(text);
+const multiselectMock = vi.mocked(multiselect);
 
 /** Starting the fake `claude`, and the `luseen mcp --plan` it starts, can take a few seconds. */
 const SPAWN_WAIT = { timeout: 15_000 };
@@ -143,8 +150,8 @@ describe("luseen plan: starting", () => {
       selectMock.mockResolvedValueOnce("1");
       typing("Add exports", "/cancel");
       await plan(root, harness);
-      const menu = menuAt(0) as { choices: { name: string }[] };
-      expect(menu.choices.map((choice) => choice.name)).toEqual([
+      const menu = menuAt(0) as { options: { label: string }[] };
+      expect(menu.options.map((choice) => choice.label)).toEqual([
         "A new roadmap",
         "Extend Roadmap #1: Launch [planned]",
         "A single task",
@@ -162,8 +169,8 @@ describe("luseen plan: starting", () => {
       selectMock.mockResolvedValueOnce("new");
       typing("A portal", "/cancel");
       await plan(root, harness);
-      const menu = menuAt(0) as { choices: { name: string }[] };
-      expect(menu.choices.map((choice) => choice.name)).toEqual(["A new roadmap", "A single task"]);
+      const menu = menuAt(0) as { options: { label: string }[] };
+      expect(menu.options.map((choice) => choice.label)).toEqual(["A new roadmap", "A single task"]);
       expect(harness.calls()[0]?.prompt).toContain("Plan a NEW roadmap");
     },
     SLOW,
@@ -235,8 +242,8 @@ describe("luseen plan: starting", () => {
       selectMock.mockResolvedValueOnce(1);
       typing("Lock it", "/cancel");
       await plan(root, harness, { task: true });
-      const where = menuAt(0) as { choices: { name: string }[] };
-      expect(where.choices.map((choice) => choice.name)).toEqual([
+      const where = menuAt(0) as { options: { label: string }[] };
+      expect(where.options.map((choice) => choice.label)).toEqual([
         "Standalone, in no roadmap",
         "Roadmap #1: Launch [planned]",
       ]);
@@ -914,17 +921,17 @@ describe("luseen plan: stopping and resuming", () => {
       const resumed = agentHarness({ rules: [says("Answered.")], env: { HOME: harness.environment.HOME } });
       selectMock.mockImplementationOnce((config) =>
         Promise.resolve(
-          (config as unknown as { choices: { value: PlanSession }[] }).choices.find(
+          (config as unknown as { options: { value: PlanSession }[] }).options.find(
             (choice) => choice.value.id === "plan-1",
           )?.value,
         ),
       );
       typing("/cancel");
       await plan(root, resumed, { resume: true });
-      const list = menuAt(0) as { choices: { name: string }[] };
-      expect(list.choices).toHaveLength(2);
-      expect(list.choices.map((choice) => choice.name).join("\n")).toContain('"First idea"');
-      expect(list.choices.map((choice) => choice.name).join("\n")).toContain("a terminal (luseen plan)");
+      const list = menuAt(0) as { options: { label: string }[] };
+      expect(list.options).toHaveLength(2);
+      expect(list.options.map((choice) => choice.label).join("\n")).toContain('"First idea"');
+      expect(list.options.map((choice) => choice.label).join("\n")).toContain("a terminal (luseen plan)");
       expect(resumed.output.err).toContain("You › First idea");
       expect(resumed.output.err).toContain("PM › Ready");
       expect(resumed.output.err).toContain("Extending roadmap #1"); // the waiting proposal, shown again
@@ -1140,6 +1147,71 @@ describe("luseen plan: question cards", () => {
     },
     SLOW,
   );
+
+  describe("in an interactive terminal", () => {
+    const isErrTty = process.stderr.isTTY;
+    beforeEach(() => {
+      process.stderr.isTTY = true;
+    });
+    afterEach(() => {
+      process.stderr.isTTY = isErrTty;
+    });
+    type Menu = { message: string; options: { value: unknown; label: string; hint?: string }[] };
+    const pickLabels =
+      (...labels: string[]) =>
+      (config: unknown) =>
+        Promise.resolve(
+          (config as Menu).options.filter((option) => labels.includes(option.label)).map((option) => option.value),
+        );
+    const pickLabel = (label: string) => (config: unknown) => pickLabels(label)(config).then((values) => values[0]);
+
+    it(
+      "TC-ONB-022: each question is a menu, the recommended option first with its hint, and a multiSelect is a multiselect",
+      async () => {
+        const root = project();
+        const harness = agentHarness({ rules: [asking("Three questions first.", { times: 1 }), says("Thanks.")] });
+        typing("A radio monitor", "/cancel");
+        selectMock.mockImplementationOnce(pickLabel("Web")).mockImplementationOnce(pickLabel("15 min"));
+        multiselectMock.mockImplementationOnce(pickLabels("Email", "Push"));
+        await plan(root, harness, { roadmap: 1 });
+        const first = selectMock.mock.calls[0]?.[0] as unknown as Menu;
+        expect(first.message).toBe("Question 1/3 · Platform: Where do venues press Next?");
+        expect(first.options.map((option) => option.label)).toEqual([
+          "Web",
+          "Mobile",
+          "Other",
+          "Write a message instead",
+        ]);
+        expect(first.options[0]?.hint).toBe("recommended · No app release");
+        expect((multiselectMock.mock.calls[0]?.[0] as unknown as Menu).message).toContain("Channels");
+        expect(harness.calls()[1]?.prompt).toBe("Platform: Web\nSilence: 15 min\nChannels: Email, Push");
+        expect((await only(root)).questions).toBeNull();
+      },
+      SLOW,
+    );
+
+    it(
+      "TC-ONB-023: Other asks for the answer's text, and a message instead clears the questions and is sent as is",
+      async () => {
+        const root = project();
+        const harness = agentHarness({ rules: [asking("Questions.", { times: 1 }), says("Thanks.")] });
+        typing("A radio monitor", "Postgres", "/cancel");
+        selectMock.mockImplementationOnce(pickLabel("Other")).mockImplementationOnce(pickLabel("5 min"));
+        multiselectMock.mockImplementationOnce(pickLabels("SMS"));
+        await plan(root, harness, { roadmap: 1 });
+        expect(harness.calls()[1]?.prompt).toBe("Platform: Postgres\nSilence: 5 min\nChannels: SMS");
+
+        const other = project();
+        const again = agentHarness({ rules: [asking("Questions.", { times: 1 }), says("Sure.")] });
+        typing("A radio monitor", "Let's talk scope first", "/cancel");
+        selectMock.mockImplementationOnce(pickLabel("Write a message instead"));
+        await plan(other, again, { roadmap: 1 });
+        expect(again.calls()[1]?.prompt).toBe("Let's talk scope first");
+        expect((await only(other)).questions).toBeNull();
+      },
+      SLOW,
+    );
+  });
 
   it(
     "TC-PLAN-104 (commands): /propose while questions wait sends it instead of answers, and the questions are cleared",

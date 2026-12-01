@@ -1091,3 +1091,12 @@ describe("the save-findings question with the luseen MCP tools (FR-INSTR-042)", 
     expect(render("create-spec")).toContain(format);
   });
 });
+
+describe("approved work as tasks (FR-INSTR-047)", () => {
+  it("TC-INSTR-079: the workflow names workflow_begin's title and says the approved change is saved as a task", () => {
+    const block = renderAgentsBlock(".luseen/sdd");
+    expect(block).toContain("with a short `title` naming it when it has no task");
+    expect(block).toContain("approving its spec then saves it as a task");
+    expect(block).toContain("which you don't save again or raise at the open-task check");
+  });
+});

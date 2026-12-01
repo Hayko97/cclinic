@@ -10,7 +10,7 @@ Provide the luseen command-line interface with commands, options, limits, confir
 
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| FR-CLI-001 | The CLI must provide the commands `luseen [path]` (generate), `model`, `doctor [path]`, `skills [path]`, `clean [path]`, `guide` and `help [command]`, with the target defaulting to the current directory. | confirmed | `sdd/specs/cli/spec.md:9-17`, `src/cli/main.ts:69-173` |
+| FR-CLI-001 | The CLI must provide the commands `luseen [path]` (generate), `install`, `uninstall` (onboarding FR-ONB-001, FR-ONB-009), `model`, `doctor [path]`, `skills [path]`, `clean [path]`, `guide` and `help [command]`, with the target defaulting to the current directory. | confirmed | `sdd/specs/cli/spec.md:9-17`, `src/cli/main.ts:69-173`, `user request 2026-11-28` |
 | FR-CLI-002 | The CLI must exit with code 2 when the target path is missing or is not a directory. | confirmed | `sdd/specs/cli/spec.md:80`, `sdd/specs/cli/verification.md:9-11` |
 | FR-CLI-003 | The CLI must accept the general options -h/--help, -v/--version, -q/--quiet, -d/--debug, --debug-file <path>, --json and --color auto\|always\|never (default auto). | confirmed | `sdd/specs/cli/spec.md:23-31`, `src/cli/main.ts:69-123` |
 | FR-CLI-004 | The generate command must accept the options --out, --provider, --model, --effort, repeatable --include and --exclude, --dry-run, --force, --yes, --no-cache, --no-skills, --no-git and --allow-broad-target, with --out defaulting to <target>/.luseen/sdd. | confirmed | `sdd/specs/cli/spec.md:35-49`, `src/cli/main.ts:71-116` |

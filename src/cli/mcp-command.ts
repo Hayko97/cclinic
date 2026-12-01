@@ -1,8 +1,11 @@
 /** `luseen mcp` and `luseen approve`: the MCP server, and answering its questions in a terminal (spec: mcp-server). */
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import type { Readable } from "node:stream";
+import { promisify } from "node:util";
 import {
   listChangedFiles,
   readCurrentBranch,
@@ -19,7 +22,24 @@ import { openTaskStore, type OpenMode, type TaskStore } from "../adapters/storag
 import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
 import { createPlanTools } from "../application/plan-tools.js";
 import { approveProposal, cancelSession, releaseSessionHold } from "../application/planning-session.js";
-import { createNotSetUpTools, createWorkflowTools, type RunSummary } from "../application/workflow-tools.js";
+import {
+  createNotSetUpTools,
+  createWorkflowTools,
+  type RunSummary,
+  type WorkflowTool,
+} from "../application/workflow-tools.js";
+import { describeProjectStep } from "../application/new-project.js";
+import type { PlanRecords } from "../application/planning-session.js";
+import {
+  dryRunPreviewSchema,
+  luseenCommand,
+  PROJECT_SPECS_ARGS,
+  projectHeldElsewhere,
+  type FolderSetup,
+} from "../core/onboarding.js";
+import { SETUP_ESTIMATE_MAX_BUFFER_BYTES, SETUP_ESTIMATE_TIMEOUT_MS } from "../core/constants/limits.js";
+import { isEmptyProject, openNewProjectSession, projectPorts } from "./new-project-ports.js";
+import { luseenBin } from "./luseen-bin.js";
 import { TOOL_FOLDER_NAME } from "../core/constants/paths.js";
 import {
   ASK_USER_QUESTION_TOOL,
@@ -35,6 +55,8 @@ import { editedFileInputSchema, isTrackableFile, withFiles } from "../core/chang
 import { readTranscriptLines } from "../adapters/transcripts/transcript-reader.js";
 import { ENVIRONMENT_FILE_PATH, ENVIRONMENT_MISSING_FOR_PREVIEW } from "../core/environment.js";
 import { UsageError } from "../core/errors.js";
+import { isBroadTarget } from "../core/exclusion-rules.js";
+import { ENV_VARS } from "../core/constants/llm.js";
 import { renderOverview } from "../core/tasks.js";
 import {
   answerPending,
@@ -54,6 +76,7 @@ import {
   isPlanToolCall,
   linkClaudeSession,
   planIdOfToolCall,
+  placeName,
   PROPOSAL_ANSWERS,
   renderWaitingProposal,
   type PlanSession,
@@ -63,6 +86,8 @@ import { askText, chooseFrom, isInteractive } from "./menus.js";
 import { decisionPorts, documentPaths, planStoreFor } from "./planning-ports.js";
 import { isProcessRunning } from "../adapters/storage/file-lock.js";
 import { projectFolder, readOverview } from "./tasks-command.js";
+
+const runFile = promisify(execFile);
 
 export interface McpOptions {
   readonly dir?: string;
@@ -124,19 +149,108 @@ function summarizeRun(target: string) {
 const HOST_HOLDER = { place: "claude-code", pid: process.pid } as const;
 
 /** FR-PLAN-044, FR-MCP-046: the planning tools, for Claude Code itself or for one session luseen drives. */
-function planTools(target: string, connection: McpConnection, driven: PlanSession | undefined) {
+function planTools(
+  target: string,
+  connection: McpConnection,
+  driven: PlanSession | undefined,
+  context: { readonly version: string; readonly isEmptyFolder: boolean },
+) {
   const ports = decisionPorts(target);
   return createPlanTools({
     ...ports,
     mode:
       driven === undefined
-        ? { kind: "host" }
+        ? { kind: "host", isNewProject: context.isEmptyFolder }
         : { kind: "driven", planId: driven.id, isNewProject: driven.target.kind === "new-project" },
+    project: {
+      ports: hostProjectPorts(target, ports.records, context.version),
+      version: context.version,
+      isEmptyFolder: () => isEmptyProject(target),
+    },
     holder: HOST_HOLDER,
     ...documentPaths(target),
     isRunning: isProcessRunning,
     askUser: (question) => connection.askUser({ ...question, isNotesAsked: false }),
   });
+}
+
+/**
+ * onboarding FR-ONB-019: Claude Code runs a new project's specs and design steps itself, as the tools' replies say, so
+ * this server never runs them.
+ */
+function hostProjectPorts(target: string, records: PlanRecords, version: string) {
+  return projectPorts(target, records, {
+    writeSpecs: () => Promise.reject(new UsageError(`Run \`${luseenCommand(version, PROJECT_SPECS_ARGS)}\` first.`)),
+    writeDesign: () => Promise.reject(new UsageError(`Run \`${luseenCommand(version, ["design", "--yes"])}\` first.`)),
+  });
+}
+
+/**
+ * onboarding FR-ONB-019: what to do next in the open new project's setup, changing nothing; a setup another place
+ * (the terminal, the GUI or another Claude Code conversation) is running is left to it.
+ */
+async function describeOpenSetup(target: string, version: string, session: PlanSession): Promise<string> {
+  const { records } = decisionPorts(target);
+  const holder = session.holder;
+  // Held by a live terminal, GUI or other Claude Code conversation (QA: OBS-2), not by this server.
+  if (holder !== null && holder.pid !== HOST_HOLDER.pid && isProcessRunning(holder.pid))
+    return projectHeldElsewhere(
+      session.id,
+      holder.place === HOST_HOLDER.place ? ANOTHER_CLAUDE_CODE : placeName(holder.place),
+    );
+  return describeProjectStep(hostProjectPorts(target, records, version), session.id, version);
+}
+
+const ANOTHER_CLAUDE_CODE = "another Claude Code conversation";
+
+/** onboarding FR-ONB-019: the step of the new project being set up after its brief, if there's one. */
+async function projectSetupStep(target: string, version: string): Promise<string | undefined> {
+  const session = await openNewProjectSession(decisionPorts(target).records);
+  if (session === undefined || session.project === null || session.project.phase === "brief") return undefined;
+  return describeOpenSetup(target, version, session);
+}
+
+/** FR-ONB-016: the estimate never reaches Anthropic's API, which would send the project's files. */
+const ESTIMATE_HIDDEN_VARIABLES: readonly string[] = [
+  ENV_VARS.ANTHROPIC_API_KEY,
+  ENV_VARS.ANTHROPIC_AUTH_TOKEN,
+  ENV_VARS.PROVIDER,
+  ENV_VARS.LEGACY_PROVIDER,
+];
+
+/** FR-ONB-016: a home folder or a filesystem root is no project, so it's never scanned or set up. */
+async function isBroadFolder(target: string): Promise<boolean> {
+  const real = (folder: string) => realpath(folder).catch(() => folder);
+  return isBroadTarget(await real(target), await real(homedir()));
+}
+
+/**
+ * onboarding FR-ONB-016: what generation would read and cost here, from `luseen --dry-run --json`. It runs without an
+ * API key or provider choice, so the estimate never sends the project's files anywhere before the user agrees. When it
+ * can't be made, the setup question is asked without it.
+ */
+async function estimateSetup(target: string, environment: NodeJS.ProcessEnv): Promise<FolderSetup> {
+  if (await isEmptyProject(target)) return { kind: "empty" };
+  const offline = Object.fromEntries(
+    Object.entries(environment).filter(([name]) => !ESTIMATE_HIDDEN_VARIABLES.includes(name)),
+  );
+  try {
+    const { stdout } = await runFile(process.execPath, [luseenBin(), target, "--dry-run", "--json"], {
+      timeout: SETUP_ESTIMATE_TIMEOUT_MS,
+      maxBuffer: SETUP_ESTIMATE_MAX_BUFFER_BYTES,
+      env: offline,
+    });
+    const preview = dryRunPreviewSchema.parse(JSON.parse(stdout));
+    return {
+      kind: "existing",
+      files: preview.included.length,
+      estimatedTokens: preview.estimatedTokens,
+      estimatedCostUsd: preview.estimatedCostUsd,
+    };
+  } catch {
+    // A dry run that fails, times out or prints something else still leaves the user's choice to make.
+    return { kind: "existing", files: null };
+  }
 }
 
 /** FR-MCP-046: a driven server serves one open session only. */
@@ -160,19 +274,63 @@ export async function createProjectServer(options: McpOptions, context: CommandC
   const approverMode = parseApprover(options);
   const paths = projectPaths(target, undefined);
   const connection = createMcpServer({ name: MCP_SERVER_NAME, version: context.version });
+  const { version } = context;
   if (options.plan !== undefined) {
     // FR-MCP-046, FR-MCP-048: a driven server serves a session of a project that is set up, or a new project's.
     const session = existsSync(paths.out) ? undefined : await planStoreFor(target).read(options.plan);
     if (!existsSync(paths.out) && (session?.status !== "open" || session.target.kind !== "new-project"))
       throw new UsageError(`There are no project documents in ${paths.out}. Run "luseen" in the project first.`);
     const driven = session ?? (await requireOpenPlan(target, options.plan));
-    for (const tool of planTools(target, connection, driven)) connection.addTool(tool);
+    for (const tool of planTools(target, connection, driven, { version, isEmptyFolder: false }))
+      connection.addTool(tool);
     return connection;
   }
-  if (!existsSync(paths.out)) {
-    for (const tool of createNotSetUpTools()) connection.addTool(tool);
+  if (existsSync(paths.out)) {
+    addProjectTools(target, approverMode, connection, context);
     return connection;
   }
+  // FR-MCP-003, onboarding FR-ONB-016 to FR-ONB-021: before setup, how to set it up, and a new project's planning.
+  const isBroad = await isBroadFolder(target);
+  const openProjectStep = async () => {
+    const session = await openNewProjectSession(decisionPorts(target).records);
+    if (session === undefined) return undefined;
+    return { planId: session.id, nextStep: await describeOpenSetup(target, version, session) };
+  };
+  // Two status calls at once after setup must offer the tools once.
+  let upgraded: Promise<WorkflowTool> | undefined;
+  const offered = [
+    ...createNotSetUpTools({
+      version,
+      readSetup: () => estimateSetup(target, context.environment),
+      isBroadFolder: () => Promise.resolve(isBroad),
+      openProject: () => (isBroad ? Promise.resolve(undefined) : openProjectStep()),
+      isSetUp: () => existsSync(paths.out),
+      upgrade: async () => {
+        upgraded ??= Promise.resolve().then(() => {
+          for (const tool of offered) connection.removeTool(tool.name);
+          return addProjectTools(target, approverMode, connection, context);
+        });
+        return (await upgraded).run({});
+      },
+    }),
+    // FR-ONB-019: also while a new project's setup is open, though its brief made the folder no longer empty.
+    ...(!isBroad &&
+    ((await isEmptyProject(target)) || (await openNewProjectSession(decisionPorts(target).records)) !== undefined)
+      ? planTools(target, connection, undefined, { version, isEmptyFolder: true })
+      : []),
+  ];
+  for (const tool of offered) connection.addTool(tool);
+  return connection;
+}
+
+/** Every tool and resource of a set-up project (FR-MCP-007); returns workflow_status. */
+function addProjectTools(
+  target: string,
+  approverMode: Approver,
+  connection: McpConnection,
+  context: CommandContext,
+): WorkflowTool {
+  const paths = projectPaths(target, undefined);
   const git = { environment: context.environment };
   const documentsFolder = path.relative(target, paths.out).split(path.sep).join(path.posix.sep);
   const useTasks = useTasksIn(paths.tool);
@@ -181,6 +339,7 @@ export async function createProjectServer(options: McpOptions, context: CommandC
     states: openWorkflowStore(target),
     useTasks,
     roadmapText: () => useTasks("read", (store) => renderOverview(readOverview(store))),
+    projectSetup: () => projectSetupStep(target, context.version),
     askUser: (question) => connection.askUser(question),
     currentBranch: () => readCurrentBranch(target, git),
     headCommit: () => readHeadCommit(target, git),
@@ -213,9 +372,15 @@ export async function createProjectServer(options: McpOptions, context: CommandC
         .catch(() => undefined),
     now: () => new Date().toISOString(),
   });
-  for (const tool of [...tools, ...planTools(target, connection, undefined)]) connection.addTool(tool);
+  const all = [
+    ...tools,
+    ...planTools(target, connection, undefined, { version: context.version, isEmptyFolder: false }),
+  ];
+  for (const tool of all) connection.addTool(tool);
   for (const resource of resources) connection.addResource(resource);
-  return connection;
+  const status = tools.find((tool) => tool.name === "workflow_status");
+  if (status === undefined) throw new Error("workflow_status is missing from the workflow tools.");
+  return status;
 }
 
 export async function runMcpCommand(options: McpOptions, context: CommandContext): Promise<void> {

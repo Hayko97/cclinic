@@ -127,9 +127,18 @@ async function readState(file: string): Promise<WorkflowState | undefined> {
   return parsed.data;
 }
 
+/**
+ * FR-MCP-010, FR-MCP-072: a field still at its default is left out, so a luseen from before it, such as another
+ * session's server, can still read the state while versions overlap.
+ */
+function withoutDefaults(state: WorkflowState): Partial<WorkflowState> {
+  const { title, isTaskAdded, ...rest } = state;
+  return { ...rest, ...(title === null ? {} : { title }), ...(isTaskAdded ? { isTaskAdded } : {}) };
+}
+
 async function writeState(file: string, state: WorkflowState): Promise<void> {
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${redact(JSON.stringify(state, null, JSON_INDENT)).text}\n`);
+  await writeFile(temporary, `${redact(JSON.stringify(withoutDefaults(state), null, JSON_INDENT)).text}\n`);
   await rename(temporary, file);
 }
 

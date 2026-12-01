@@ -60,6 +60,7 @@ import {
   type ChatInput,
   type Holder,
   type PlanSession,
+  type PlanQuestion,
   type PlanTarget,
   type QuestionAnswer,
   type StoredAttachment,
@@ -69,7 +70,18 @@ import type { RoadmapOverview } from "../core/tasks.js";
 import { requireClaudeCli, requireDocuments } from "./agent-checks.js";
 import type { CommandContext } from "./command-context.js";
 import { resolveModelAndEffort } from "./generate-command.js";
-import { askText, askToConfirm, chooseFrom, isInteractive } from "./menus.js";
+import {
+  askText,
+  askToConfirm,
+  chooseFrom,
+  chooseOption,
+  chooseSeveral,
+  isInteractive,
+  isRichTerminal,
+  type MenuOption,
+} from "./menus.js";
+import { createRail, plainRail, type Rail } from "./rail.js";
+import type { Reporter } from "./reporter.js";
 import { isEmptyProject, openNewProjectSession, projectPorts, terminalSteps } from "./new-project-ports.js";
 import {
   decisionPorts,
@@ -209,6 +221,8 @@ interface ChatState {
   readonly context: CommandContext;
   /** A new project's steps after its brief (FR-PLAN-047). */
   readonly project: ProjectPorts;
+  /** A new project's steps, drawn as a rail in an interactive terminal (FR-ONB-011). */
+  readonly rail: Rail;
   session: PlanSession;
 }
 
@@ -273,7 +287,11 @@ function showReply(state: ChatState, reply: string, previousProposal: string | n
 
 async function sendTurn(state: ChatState, message: string): Promise<void> {
   const previous = state.session.proposal?.proposedAt ?? state.session.project?.brief?.proposedAt ?? null;
-  const { reply, session } = await runTurn(state.turns, state.session.id, message, state.count);
+  const { reply, session } = await state.rail.step(
+    "The PM is thinking",
+    () => runTurn(state.turns, state.session.id, message, state.count),
+    () => "The PM replied",
+  );
   state.session = session;
   showReply(state, reply, previous);
 }
@@ -344,6 +362,49 @@ function isChatCommand(typed: ChatInput): boolean {
   return typed.kind === "message" ? typed.files.length > 0 : typed.kind !== "suggestion";
 }
 
+type QuestionPick =
+  { readonly kind: "option"; readonly label: string } | { readonly kind: "other" } | { readonly kind: "instead" };
+
+/** FR-ONB-015: the question's options as a menu, the recommended one first, then "Other" and a message instead. */
+function questionMenu(question: PlanQuestion): MenuOption<QuestionPick>[] {
+  const isRecommended = (option: PlanQuestion["options"][number]): number => (option.recommended === true ? 0 : 1);
+  const ordered = [...question.options].sort((left, right) => isRecommended(left) - isRecommended(right));
+  return [
+    ...ordered.map((option) => {
+      const hint = [option.recommended === true ? "recommended" : "", option.description]
+        .filter((part) => part !== "")
+        .join(" · ");
+      return { value: { kind: "option", label: option.label } as const, label: option.label, hint };
+    }),
+    { value: { kind: "other" }, label: "Other" },
+    { value: { kind: "instead" }, label: "Write a message instead" },
+  ];
+}
+
+/**
+ * FR-ONB-015: one waiting question as a menu in an interactive terminal. "Other" asks for the answer's text; "Write
+ * a message instead" asks for a message, which ends the questions without answers (FR-PLAN-063).
+ */
+async function pickAnswer(
+  reporter: Reporter,
+  question: PlanQuestion,
+  index: number,
+  total: number,
+): Promise<{ readonly answer: QuestionAnswer } | { readonly instead: ChatInput }> {
+  const message = `Question ${index + 1}/${total} · ${question.header}: ${question.question}`;
+  for (;;) {
+    const menu = questionMenu(question);
+    const picks = question.multiSelect ? await chooseSeveral(message, menu) : [await chooseOption(message, menu)];
+    if (picks.some((pick) => pick.kind === "instead")) return { instead: parseChatInput(await readMessage("You ›")) };
+    const answer: QuestionAnswer = picks.some((pick) => pick.kind === "other")
+      ? { other: (await readMessage("Your answer ›")).trim() }
+      : { options: picks.flatMap((pick) => (pick.kind === "option" ? [pick.label] : [])) };
+    const problem = answerProblem(question, answer);
+    if (problem === undefined) return { answer };
+    reporter.notice(problem);
+  }
+}
+
 /**
  * FR-PLAN-063, FR-PLAN-066, FR-PLAN-068: asks the waiting questions one at a time, from the first one not answered,
  * keeps each answer, then sends them all. Returns what the user typed instead, such as /propose, for the chat to
@@ -364,6 +425,14 @@ async function answerQuestions(state: ChatState, waiting: WaitingQuestions): Pro
     while (index < questions.length) {
       const question = questions[index];
       if (question === undefined) break;
+      if (isRichTerminal()) {
+        const picked = await pickAnswer(state.context.reporter, question, index, questions.length);
+        if ("instead" in picked) return picked.instead;
+        answers[index] = picked.answer;
+        state.session = await pickAnswers(decisionPorts(state.target, state.records), state.session.id, answers);
+        index += 1;
+        continue;
+      }
       state.context.reporter.notice(`\n${renderQuestion(question, index, questions.length)}`);
       const typed = await readMessage("You ›");
       const command = parseChatInput(typed);
@@ -467,9 +536,9 @@ async function chatTurns(state: ChatState): Promise<void> {
 async function retrying<T>(state: ChatState, what: string, step: () => Promise<T>): Promise<T | undefined> {
   const canSkip = state.session.project?.phase === "design";
   for (;;) {
-    state.context.reporter.notice(`${what}...`);
+    if (!state.rail.isActive) state.context.reporter.notice(`${what}...`);
     try {
-      return await step();
+      return await state.rail.step(what, step);
     } catch (error) {
       if (!(error instanceof AgentSessionError)) throw error;
       state.context.reporter.notice(error.message);
@@ -521,7 +590,9 @@ async function driveProject(state: ChatState): Promise<boolean> {
     session = await reread();
   }
   if (session.project?.phase !== "done") return false;
-  context.reporter.result(projectSummary(project, session));
+  const summary = projectSummary(project, session);
+  context.reporter.result(summary);
+  state.rail.end(summary.split("\n").find((line) => line.startsWith("Next:")) ?? "The new project is set up.");
   return true;
 }
 
@@ -690,7 +761,7 @@ function firstPromptContext(target: string) {
   return { skill: pmSkill(target), overview: readPlanningContext(target).overview, ...documentPaths(target) };
 }
 
-export async function runPlanCommand(options: PlanOptions, context: CommandContext): Promise<void> {
+export async function runPlanCommand(options: PlanOptions, baseContext: CommandContext): Promise<void> {
   const target = await projectFolder(options.dir);
   await checkOptions(target, options);
   // FR-PLAN-047: an empty folder starts a new project, or continues the one already open there (FR-PLAN-048); a
@@ -700,16 +771,23 @@ export async function runPlanCommand(options: PlanOptions, context: CommandConte
     const open = await openNewProjectSession(planStoreFor(target));
     if (open !== undefined) {
       // Files go with a new session's first message, so continuing one takes none (FR-PLAN-001).
-      return runPlanCommand({ ...options, attach: [], resume: open.id }, context);
+      return runPlanCommand({ ...options, attach: [], resume: open.id }, baseContext);
     }
   }
   if (isNewProject && (options.roadmap !== undefined || options.task === true)) {
     throw new UsageError("This folder is empty, so luseen plan starts a new project. Leave out --roadmap and --task.");
   }
-  await checkPlanning(target, context, { isNewProject: isNewProject || options.resume !== undefined });
+  await checkPlanning(target, baseContext, { isNewProject: isNewProject || options.resume !== undefined });
   if (!isInteractive()) {
     throw new UsageError("luseen plan is a chat with the PM, so it needs an interactive terminal.");
   }
+  // FR-ONB-011: a new project's setup is drawn as a rail of steps in an interactive terminal.
+  const isNewProjectSession =
+    isNewProject ||
+    (typeof options.resume === "string" && (await openNewProjectSession(planStoreFor(target)))?.id === options.resume);
+  const rail = isNewProjectSession ? createRail(baseContext, {}) : plainRail(baseContext.reporter);
+  const context: CommandContext = { ...baseContext, reporter: rail.reporter };
+  rail.start("New project");
   const { model, effort }: { model: ModelChoice; effort: Effort } = await resolveModelAndEffort(
     { model: options.model, effort: options.effort },
     context,
@@ -728,7 +806,8 @@ export async function runPlanCommand(options: PlanOptions, context: CommandConte
     records,
     count: newTurnCount(),
     context,
-    project: projectPorts(target, records, terminalSteps(target, { model, effort }, context)),
+    rail,
+    project: projectPorts(target, records, terminalSteps(target, { model, effort }, context, rail.isActive)),
     onStarted: (started: ChatState) => {
       state = started;
     },

@@ -81,7 +81,7 @@ describe("model constants", () => {
 
     expect(models.labelForModel("sonnet")).toBe("Renamed Model");
     expect(models.validOptionsText()).toContain("Renamed Model (default): Renamed hint");
-    expect(menus.menuChoices(models.MODEL_OPTIONS)[0]?.name).toContain("Renamed hint");
+    expect(menus.menuChoices(models.MODEL_OPTIONS)[0]?.hint).toContain("Renamed hint");
     const invalidModel = [{ type: "result", is_error: true, api_error_status: 404 }];
     expect(() => cli.interpretOutcome(invalidModel, 1, "sonnet")).toThrow(/Renamed Model/);
   });

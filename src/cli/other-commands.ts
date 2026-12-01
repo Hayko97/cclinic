@@ -3,12 +3,15 @@ import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { configFile, readSavedSettings, resetSettings, saveSettings } from "../adapters/config/user-config.js";
 import { detectGit } from "../adapters/git/git-repository.js";
+import { readUserInstructions, readUserMcpServer, userInstructionsFile } from "../adapters/llm/claude-code-setup.js";
 import { decideProvider, hasApiKey, probeClaude } from "../adapters/llm/select-provider.js";
 import { checkWritable, cleanProject, projectPaths } from "../adapters/storage/document-store.js";
 import { hasInstalledSkills, installSkills, summarizeInstall } from "../adapters/storage/skill-installer.js";
 import { BYTES_PER_KIB, BYTES_PER_MIB, MINIMUM_NODE, VERSION_CHECK_TIMEOUT_MS } from "../core/constants/limits.js";
 import { LIST_LABEL_WIDTH, LIST_VALUE_WIDTH, SIZE_DECIMAL_PLACES } from "../core/constants/terminal.js";
 import { GIT_INSTALL_LINK } from "../core/constants/git.js";
+import { INSTALL_COMMAND, NPX_COMMAND } from "../core/constants/onboarding.js";
+import { classifyMcpServer, describeCommand, mcpServerArgs, removeGlobalSection } from "../core/global-instructions.js";
 import { skillSourceOf } from "../core/agent-skills.js";
 import { EXIT_CODES, UsageError } from "../core/errors.js";
 import type { GitStatus } from "../core/git-history.js";
@@ -94,7 +97,7 @@ export async function runModelCommand(options: ModelCommandOptions, context: Com
   );
 }
 
-type CheckState = "passed" | "failed" | "skipped";
+type CheckState = "passed" | "failed" | "skipped" | "warning";
 
 export interface DoctorCheck {
   readonly name: string;
@@ -158,6 +161,60 @@ function gitChecks(status: GitStatus): readonly DoctorCheck[] {
         },
       ];
   }
+}
+
+/** FR-ONB-010: whether `luseen install` set up Claude Code. Never makes luseen "not ready". */
+async function installChecks(environment: NodeJS.ProcessEnv): Promise<readonly DoctorCheck[]> {
+  const fix = `Run: ${INSTALL_COMMAND}`;
+  const file = userInstructionsFile(environment);
+  // FR-ONB-010: a file that can't be read is a warning like the others, never a failed doctor run.
+  const unreadable = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  let instructions: string | undefined;
+  let instructionsError: string | undefined;
+  try {
+    instructions = await readUserInstructions(environment);
+  } catch (error) {
+    instructionsError = unreadable(error);
+  }
+  let server: ReturnType<typeof classifyMcpServer> | undefined;
+  let serverError: string | undefined;
+  try {
+    server = classifyMcpServer(await readUserMcpServer(environment));
+  } catch (error) {
+    serverError = unreadable(error);
+  }
+  const hasSection = instructions !== undefined && removeGlobalSection(instructions) !== undefined;
+  return [
+    instructionsError !== undefined
+      ? {
+          name: "Claude Code instructions",
+          state: "warning",
+          detail: `${file} can't be read: ${instructionsError}`,
+          fix,
+        }
+      : hasSection
+        ? { name: "Claude Code instructions", state: "passed", detail: `luseen's section is in ${file}` }
+        : { name: "Claude Code instructions", state: "warning", detail: `no luseen section in ${file}`, fix },
+    server === undefined
+      ? {
+          name: "Claude Code MCP server",
+          state: "warning",
+          detail: `the user settings can't be read: ${serverError ?? ""}`,
+          fix,
+        }
+      : server.kind === "luseen"
+        ? {
+            name: "Claude Code MCP server",
+            state: "passed",
+            detail: describeCommand({ command: NPX_COMMAND, args: mcpServerArgs(server.version) }),
+          }
+        : {
+            name: "Claude Code MCP server",
+            state: "warning",
+            detail: server.kind === "missing" ? "no user-scope luseen server" : `luseen runs "${server.command}"`,
+            fix,
+          },
+  ];
 }
 
 export async function runDoctor(
@@ -254,13 +311,14 @@ export async function runDoctor(
       : { name: "Agent skills", state: "skipped", detail: "not installed", fix: "Run: luseen skills" },
   );
   for (const check of gitChecks(await detectGit(target, { environment }))) add(check);
+  for (const check of await installChecks(environment)) add(check);
   add(await checkLatestVersion(version));
 
   const isReady = resolved.kind !== "none";
   if (options.json === true) {
     reporter.result(JSON.stringify({ ready: isReady, checks }));
   } else {
-    const symbols: Record<CheckState, string> = { passed: "ok  ", failed: "FAIL", skipped: "skip" };
+    const symbols: Record<CheckState, string> = { passed: "ok  ", failed: "FAIL", skipped: "skip", warning: "warn" };
     const lines = checks.flatMap((check) => [
       `${symbols[check.state]} ${check.name}: ${check.detail}`,
       ...(check.fix === undefined ? [] : [`     ${check.fix}`]),

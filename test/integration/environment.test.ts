@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSy
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "@clack/prompts";
 import { readEnvironmentFile, snapshotFiles } from "../../src/adapters/storage/environment-store.js";
 import { buildPluginFiles } from "../../src/adapters/storage/plugin-files.js";
 import { installSkills } from "../../src/adapters/storage/skill-installer.js";
@@ -19,7 +19,13 @@ import { AGENT_SKILLS, devopsInstructions, withoutStamp } from "../../src/core/a
 import { EnvironmentStepError, UsageError, ValidationFailedError } from "../../src/core/errors.js";
 import { makeTempFolder, writeProject } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const confirmMock = vi.mocked(confirm);
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));

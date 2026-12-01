@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commitProject, previewProjectCommit } from "../../src/adapters/git/commit-project.js";
 import { readRepositoryState } from "../../src/adapters/git/run-branches.js";
@@ -13,7 +13,13 @@ import { LOCAL_FILES_HEADER, PROJECT_COMMIT_MESSAGE } from "../../src/core/const
 import { exitCodeFor, UncommittedProjectError } from "../../src/core/errors.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const confirmMock = vi.mocked(confirm);
 
 const isTty = process.stdin.isTTY;

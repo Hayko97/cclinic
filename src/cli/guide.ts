@@ -161,6 +161,8 @@ STEP 6: RUN IT AGAIN LATER
 
 COMMANDS
 
+  luseen install         set up luseen for every Claude Code session, with no Claude usage
+  luseen uninstall       remove luseen from Claude Code; projects keep their own setup
   luseen [path]          generate documents and install the skills
   luseen model           choose your default model and reasoning level
   luseen model --list    show the options and your current choice

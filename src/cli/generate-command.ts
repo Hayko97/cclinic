@@ -62,6 +62,7 @@ import { NEXT_STEPS } from "./guide.js";
 import { askToConfirm, chooseEffort, chooseModel, isInteractive } from "./menus.js";
 import { openNewProjectSession } from "./new-project-ports.js";
 import { closestCommand, oneOf, requireEffort, requireModel } from "./options.js";
+import { createRail } from "./rail.js";
 import type { Reporter } from "./reporter.js";
 
 export interface GenerateOptions {
@@ -350,10 +351,14 @@ function canAsk(options: GenerateOptions): boolean {
 export async function runGenerate(
   given: string | undefined,
   options: GenerateOptions,
-  context: CommandContext,
+  baseContext: CommandContext,
   startNewProject?: NewProjectStarter,
 ): Promise<void> {
+  // FR-ONB-011: in an interactive terminal, progress is drawn as a rail of steps.
+  const rail = createRail(baseContext, options);
+  const context: CommandContext = { ...baseContext, reporter: rail.reporter };
   const { reporter, environment, signal } = context;
+  rail.start("Set up this project");
   const ambiguous = await resolveAmbiguousValues(given, options);
   const target = await resolveTarget(ambiguous.path, options.allowBroadTarget === true);
   const { model, effort } = await resolveModelAndEffort(ambiguous, context);
@@ -387,14 +392,20 @@ export async function runGenerate(
   let gitStatus: GitStatus = options.git === false ? { kind: "disabled" } : await detectGit(target, { environment });
   warnAboutGit(gitStatus, reporter);
 
-  reporter.info(`Scanning ${target}...`);
-  const scan = await scanFolder({
-    target,
-    outFolder: paths.out,
-    include: options.include,
-    exclude: options.exclude,
-    maxFileSizeMib: options.maxFileSizeMib,
-  });
+  const scan = await rail.step(
+    "Scanning",
+    () => {
+      reporter.info(`Scanning ${target}...`);
+      return scanFolder({
+        target,
+        outFolder: paths.out,
+        include: options.include,
+        exclude: options.exclude,
+        maxFileSizeMib: options.maxFileSizeMib,
+      });
+    },
+    (found) => `Scanned ${target}: ${found.included.length} files to analyse`,
+  );
   if (scan.included.length === 0 && !existsSync(paths.out)) {
     await handleEmptyFolder(options, context, {
       preview: {
@@ -418,22 +429,29 @@ export async function runGenerate(
     throw new UsageError(limitMessage("files", scan.included.length, options.maxFiles, "--max-files"));
   }
 
-  reporter.info(`Reading ${scan.included.length} files...`);
-  const extractor = createExtractor();
-  const extracted = await mapWithLimit(scan.included, EXTRACTION_CONCURRENCY, signal, (file) =>
-    extractor.extract(file),
-  );
   const cache = createCache(paths.cache);
-  const prepared = await prepareRun(
-    { scan, extracted, settings: { model, effort, noCache: !options.cache } },
-    { hash: sha256, cache },
+  const { prepared, history, tokens } = await rail.step(
+    `Reading ${scan.included.length} files`,
+    async () => {
+      reporter.info(`Reading ${scan.included.length} files...`);
+      const extractor = createExtractor();
+      const extracted = await mapWithLimit(scan.included, EXTRACTION_CONCURRENCY, signal, (file) =>
+        extractor.extract(file),
+      );
+      const preparedRun = await prepareRun(
+        { scan, extracted, settings: { model, effort, noCache: !options.cache } },
+        { hash: sha256, cache },
+      );
+      const loaded = await loadHistory(gitStatus, target, paths.out, options, context);
+      const previousManifest = await createDocumentStore(paths, () => new Date()).readManifest();
+      // Unchanged history is already in cached results, so it costs nothing to re-run (FR-GIT-019).
+      const isHistoryNew = loaded !== undefined && loaded.newestCommit !== previousManifest?.newestCommit;
+      const historyTokens = isHistoryNew ? estimateTokensFromChars(loaded.context.text) : 0;
+      const estimated = (await estimateTokens(preparedRun, provider, model, signal)) + historyTokens;
+      return { prepared: preparedRun, history: loaded, tokens: estimated };
+    },
+    (read) => `Read ${scan.included.length} files: about ${read.tokens.toLocaleString("en-US")} tokens to summarise`,
   );
-  const history = await loadHistory(gitStatus, target, paths.out, options, context);
-  const previousManifest = await createDocumentStore(paths, () => new Date()).readManifest();
-  // Unchanged history is already in cached results, so it costs nothing to re-run (FR-GIT-019).
-  const isHistoryNew = history !== undefined && history.newestCommit !== previousManifest?.newestCommit;
-  const historyTokens = isHistoryNew ? estimateTokensFromChars(history.context.text) : 0;
-  const tokens = (await estimateTokens(prepared, provider, model, signal)) + historyTokens;
   if (tokens > options.maxInputTokens) {
     throw new UsageError(limitMessage("estimated input tokens", tokens, options.maxInputTokens, "--max-input-tokens"));
   }
@@ -507,39 +525,50 @@ export async function runGenerate(
     }
     const now = (): Date => new Date();
     const start = Date.now();
-    const result = await generateDocuments(
-      prepared,
-      {
-        model,
-        effort,
-        concurrency: options.concurrency,
-        noCache: !options.cache,
-        luseenVersion: context.version,
-        ...(options.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: options.maxBudgetUsd }),
-        ...(history === undefined
-          ? {}
-          : { history: { newestCommit: history.newestCommit, text: history.context.text } }),
-      },
-      {
-        llm: provider,
-        cache,
-        store: createDocumentStore(paths, now),
-        logger: reporter,
-        hash: sha256,
-        now,
-        signal,
-      },
+    const result = await rail.step(
+      "Analysing the project and writing the documents with Claude",
+      () =>
+        generateDocuments(
+          prepared,
+          {
+            model,
+            effort,
+            concurrency: options.concurrency,
+            noCache: !options.cache,
+            luseenVersion: context.version,
+            ...(options.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: options.maxBudgetUsd }),
+            ...(history === undefined
+              ? {}
+              : { history: { newestCommit: history.newestCommit, text: history.context.text } }),
+          },
+          {
+            llm: provider,
+            cache,
+            store: createDocumentStore(paths, now),
+            logger: reporter,
+            hash: sha256,
+            now,
+            signal,
+          },
+        ),
+      (written) =>
+        `Wrote ${written.specCount} specs, ${written.requirementCount} requirements and ${written.testCaseCount} test cases`,
     );
     const durationSeconds = Math.round((Date.now() - start) / MS_PER_SECOND);
     let skills: readonly SkillInstallEntry[] = [];
     if (options.skills !== false) {
       try {
-        skills = await installSkills({
-          target,
-          out: paths.out,
-          isForced: options.force === true,
-          skillSource: skillSourceOf(options),
-        });
+        skills = await rail.step(
+          "Installing the agent skills",
+          () =>
+            installSkills({
+              target,
+              out: paths.out,
+              isForced: options.force === true,
+              skillSource: skillSourceOf(options),
+            }),
+          (entries) => summarizeInstall(entries, skillSourceOf(options)),
+        );
       } catch (error) {
         // The documents are already saved, so a skills problem mustn't fail the run (FR-SKILL-005).
         const reason = error instanceof Error ? error.message : "unknown error";
@@ -642,6 +671,7 @@ export async function runGenerate(
     if (environmentText !== undefined) reporter.result(`\n${environmentText}`);
     const designText = formatDesignOutcome(await setUpDesign());
     if (designText !== undefined) reporter.result(`\n${designText}`);
+    rail.end(NEXT_STEPS);
   } finally {
     await releaseLock();
   }

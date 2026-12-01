@@ -1,7 +1,6 @@
 /** Names in the Claude Code plugin and the marketplace that ships it (spec: claude-plugin). */
 import { PLAN_DRIVEN_TOOL_NAMES } from "./agents.js";
 import { DOCUMENTS_FOLDER_NAME, PRODUCT_NAME, TOOL_FOLDER_NAME } from "./paths.js";
-import { MCP_SERVER_NAME } from "./workflow.js";
 
 export const PLUGIN_NAME = PRODUCT_NAME;
 export const MARKETPLACE_NAME = PRODUCT_NAME;
@@ -25,4 +24,4 @@ export const PLUGIN_DOCS_PATH = `${TOOL_FOLDER_NAME}/${DOCUMENTS_FOLDER_NAME}`;
 /** FR-PLUG-011: the planning tools the plugin's PM agent may call. */
 export const PM_AGENT_PLAN_TOOL_NAMES = ["plan_begin", "plan_resume", ...PLAN_DRIVEN_TOOL_NAMES] as const;
 /** FR-PLUG-007: what the server's only tool answers in a project that isn't set up. */
-export const NOT_SET_UP_MESSAGE = `This project isn't set up for ${PRODUCT_NAME}: it has no ${PLUGIN_DOCS_PATH}. Run /${PLUGIN_NAME}:init in Claude Code, or ${PRODUCT_NAME} in a terminal, to set it up, then reconnect the ${MCP_SERVER_NAME} server with /mcp.`;
+export const NOT_SET_UP_MESSAGE = `This project isn't set up for ${PRODUCT_NAME}: it has no ${PLUGIN_DOCS_PATH}. It can be set up in this conversation, as below, or with /${PLUGIN_NAME}:init in Claude Code, or ${PRODUCT_NAME} in a terminal.`;

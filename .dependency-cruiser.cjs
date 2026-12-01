@@ -45,6 +45,13 @@ module.exports = {
       to: { path: "(^|node_modules/)@modelcontextprotocol/sdk" },
     },
     {
+      // FR-ONB-011, FR-ONB-012: the terminal's questions and step rail are the only Clack code.
+      name: "clack-only-in-terminal-ui",
+      severity: "error",
+      from: { pathNot: "^src/cli/(menus|rail)\\.ts$" },
+      to: { path: "(^|node_modules/)@clack/" },
+    },
+    {
       // FR-GUI-046: the GUI's server is the only HTTP code.
       name: "http-only-in-http-adapter",
       severity: "error",

@@ -1,7 +1,7 @@
 /** A new project from an empty folder, in the terminal, with a fake `claude` (roadmap-planning FR-PLAN-047 to 057). */
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
-import { confirm, input, select } from "@inquirer/prompts";
+import { confirm, select, text } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approveDesignSystem } from "../../src/adapters/storage/design-store.js";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
@@ -14,8 +14,14 @@ import { AgentSessionError, CancelledError } from "../../src/core/errors.js";
 import type { PlanSession, RoadmapProposal } from "../../src/core/planning.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
-const inputMock = vi.mocked(input);
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
+const inputMock = vi.mocked(text);
 const selectMock = vi.mocked(select);
 const confirmMock = vi.mocked(confirm);
 
@@ -341,9 +347,9 @@ describe("a new project in the terminal", () => {
         "Making the design system didn't finish. What now?",
         "Making the design system didn't finish. What now?",
       ]);
-      const choices = selectMock.mock.calls[0]?.[0].choices as readonly { value: string; name: string }[];
+      const choices = selectMock.mock.calls[0]?.[0].options as readonly { value: string; label: string }[];
       expect(choices.map((choice) => choice.value)).toEqual(["retry", "skip", "later"]);
-      expect(choices.find((choice) => choice.value === "skip")?.name).toBe("Continue without design");
+      expect(choices.find((choice) => choice.value === "skip")?.label).toBe("Continue without design");
       expect(existsSync(path.join(root, ".luseen/design"))).toBe(false);
       expect(await onlySession(root)).toMatchObject({ status: "approved", project: { phase: "done" } });
       const said = harness.output.out + harness.output.err;

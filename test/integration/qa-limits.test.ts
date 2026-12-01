@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { input, select } from "@inquirer/prompts";
+import { select, text } from "@clack/prompts";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { limitsFile, readPlanLimits, savePlanLimits } from "../../src/adapters/config/limits-store.js";
@@ -19,9 +19,15 @@ import { isLimitReached, limitsFromEvent, type PlanLimits } from "../../src/core
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 import { startTestGui, type TestGui } from "../support/gui.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const selectMock = vi.mocked(select);
-const inputMock = vi.mocked(input);
+const inputMock = vi.mocked(text);
 
 const isTty = process.stdin.isTTY;
 beforeEach(() => {

@@ -19,6 +19,8 @@ import {
   skipStep,
   stateKey,
   summarizeState,
+  refinedTask,
+  taskToAdd,
   workflowStateSchema,
   type GateFacts,
   type Outcome,
@@ -459,5 +461,37 @@ describe("approval questions (FR-MCP-054 to FR-MCP-058)", () => {
     const question = gateQuestion(begin(), "G6", facts).question;
     expect(question.length).toBeLessThanOrEqual(4_000);
     expect(question).toContain("s…\n\n15 files:");
+  });
+});
+
+describe("approved work kept as a task (FR-MCP-069 to FR-MCP-072)", () => {
+  it("TC-MCP-135: with the pm-agent approver, no task is added or refined", () => {
+    const pmAgent = { ...begin(), approverMode: "pm-agent" as const };
+    expect(taskToAdd(pmAgent, "G1", "approve", "S")).toBeUndefined();
+    expect(taskToAdd({ ...pmAgent, changeType: "no-behaviour" }, "G5", "approve", "S")).toBeUndefined();
+  });
+
+  it("TC-MCP-069: only an approved spec, or an approved no-behaviour change, of a change with no task adds one", () => {
+    expect(taskToAdd(begin(), "G1", "approve", "S")).toEqual({
+      title: "Change to user-login",
+      description: "S",
+      spec: "user-login",
+    });
+    expect(taskToAdd(begin(), "G1", "refine", "S")).toBeUndefined();
+    expect(taskToAdd(begin("feature", 3), "G1", "approve", "S")).toBeUndefined();
+    expect(taskToAdd(begin(), "G5", "approve", "S")).toBeUndefined();
+    expect(taskToAdd(begin("no-behaviour"), "G5", "approve", "S")).toMatchObject({ description: "S" });
+  });
+
+  it("TC-MCP-133: the appended text is cut, never the earlier text; a full description isn't changed", () => {
+    const refined = refinedTask(
+      { description: "e".repeat(3990), spec: null },
+      { spec: "s", summary: "x".repeat(500), date: "2026-11-28" },
+    );
+    expect(refined?.description.length).toBe(4000);
+    expect(refined?.description.endsWith("…")).toBe(true);
+    expect(
+      refinedTask({ description: "e".repeat(4000), spec: null }, { spec: "s", summary: "x", date: "2026-11-28" }),
+    ).toBeUndefined();
   });
 });

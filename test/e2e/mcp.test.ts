@@ -1,12 +1,13 @@
 /** `luseen mcp` and `luseen approve` through the built binary (spec: mcp-server). */
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { describe, expect, it } from "vitest";
 import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { isPseudoTerminalAvailable, KEYS, startInTerminal } from "../support/terminal.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = path.join(REPO, "bin/luseen.js");
@@ -145,9 +146,6 @@ describe("luseen approve", () => {
   });
 });
 
-const SCRIPT = "/usr/bin/script";
-const isPseudoTerminalAvailable = process.platform === "darwin" && existsSync(SCRIPT);
-
 /** A project with a spec's three files, so G1 can be asked. */
 function makeFullProject(): string {
   const root = makeProject();
@@ -186,22 +184,17 @@ async function waitingProject(): Promise<string> {
   return root;
 }
 
-/** Runs `luseen approve` in a pseudo-terminal with no keys typed. `script` needs a file, not a socket, as stdin. */
-function approveInTerminal(root: string) {
-  const keysFile = path.join(makeTempFolder(), "keys");
-  writeFileSync(keysFile, "");
-  const input = openSync(keysFile, "r");
-  try {
-    const result = spawnSync(SCRIPT, ["-q", "/dev/null", process.execPath, BIN, "approve", root], {
-      encoding: "utf8",
-      env: environment(),
-      stdio: [input, "pipe", "pipe"],
-      timeout: RESPONSE_TIMEOUT_MS,
-    });
-    return { code: result.status, output: `${result.stdout}${result.stderr}` };
-  } finally {
-    closeSync(input);
+/**
+ * Runs `luseen approve` in a pseudo-terminal. With `until`, it waits for that text on the screen, then presses
+ * Ctrl+C; without it, the command must end by itself.
+ */
+async function approveInTerminal(root: string, until?: string) {
+  const terminal = startInTerminal([process.execPath, BIN, "approve", root], { cwd: root, env: environment() });
+  if (until !== undefined) {
+    await terminal.waitFor(until, RESPONSE_TIMEOUT_MS);
+    await terminal.press(KEYS.ctrlC);
   }
+  return { code: await terminal.exited, output: terminal.screen() };
 }
 
 describe("luseen mcp and approve, QA", () => {
@@ -230,8 +223,8 @@ describe("luseen mcp and approve, QA", () => {
     await client.close();
   });
 
-  it.skipIf(!isPseudoTerminalAvailable)("TC-CLI-058: with nothing waiting, it says so and exits 0", () => {
-    const result = approveInTerminal(makeProject());
+  it.skipIf(!isPseudoTerminalAvailable)("TC-CLI-058: with nothing waiting, it says so and exits 0", async () => {
+    const result = await approveInTerminal(makeProject());
     expect(result.code).toBe(0);
     expect(result.output).toContain("No question is waiting");
   });
@@ -239,7 +232,7 @@ describe("luseen mcp and approve, QA", () => {
   it.skipIf(!isPseudoTerminalAvailable)(
     "TC-MCP-094: luseen approve shows each answer's label and what happens next",
     async () => {
-      const result = approveInTerminal(await waitingProject());
+      const result = await approveInTerminal(await waitingProject(), "Ask for changes");
       expect(result.output).toContain("Approve — Start building it.");
       expect(result.output).toContain("Ask for changes — Tell the agent what to change in the spec.");
     },

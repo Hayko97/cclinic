@@ -92,8 +92,16 @@ export function projectPorts(target: string, records: PlanRecords, steps: Projec
   };
 }
 
-/** Runs `luseen` in the project with its output shown as it comes; Ctrl+C stops it too. */
-function runLuseen(target: string, args: readonly string[], context: CommandContext): Promise<number> {
+/**
+ * Runs `luseen` in the project with its output shown as it comes; Ctrl+C stops it too. On a rail, its progress lines
+ * become the running step's message, and its results are shown when the step ends (FR-ONB-011).
+ */
+function runLuseen(
+  target: string,
+  args: readonly string[],
+  context: CommandContext,
+  isOnRail: boolean,
+): Promise<number> {
   const child = startProcess(process.execPath, [luseenBin(), ...args], {
     cwd: target,
     environment: context.environment,
@@ -102,8 +110,20 @@ function runLuseen(target: string, args: readonly string[], context: CommandCont
     child.signal("SIGINT");
   };
   context.signal.addEventListener("abort", stop, { once: true });
+  const partial = { stdout: "", stderr: "" };
   child.onOutput((stream, chunk) => {
-    (stream === "stdout" ? process.stdout : process.stderr).write(chunk);
+    if (!isOnRail) {
+      (stream === "stdout" ? process.stdout : process.stderr).write(chunk);
+      return;
+    }
+    const lines = `${partial[stream]}${chunk}`.split("\n");
+    partial[stream] = lines.pop() ?? "";
+    for (const line of lines) {
+      if (stream === "stdout") context.reporter.result(line);
+      // Problems are kept for when the step ends; progress only replaces the step's message.
+      else if (/^(Error|Warning):/.test(line)) context.reporter.warn(line.replace(/^Warning: /, ""));
+      else if (line.trim() !== "") context.reporter.info(line);
+    }
   });
   return new Promise((resolve) => {
     child.onExit((exitCode) => {
@@ -118,9 +138,10 @@ export function terminalSteps(
   target: string,
   settings: { readonly model: ModelChoice; readonly effort: Effort },
   context: CommandContext,
+  isOnRail = false,
 ): ProjectSteps {
   const run = async (args: readonly string[], what: string): Promise<void> => {
-    const exitCode = await runLuseen(target, args, context);
+    const exitCode = await runLuseen(target, args, context, isOnRail);
     if (exitCode !== 0)
       throw new AgentSessionError(`${what} stopped (exit code ${exitCode}), so the setup waits here.`);
   };

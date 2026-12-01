@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { input } from "@inquirer/prompts";
+import { text } from "@clack/prompts";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
@@ -19,7 +19,13 @@ import { answerLastMessage, newPlanSession, type PlanSession } from "../../src/c
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 
 const WAIT = { timeout: 30_000, interval: 100 };
 const SLOW = 120_000;
@@ -262,7 +268,7 @@ describe("QA run 3: Retry after Stop (DEF-12)", () => {
         await page.context().close();
         await running.splice(0).map((item) => item.stop())[0];
         const again = agentHarness({ rules: [{ message: "Shoppers pay." }], env: { HOME: harness.environment.HOME } });
-        vi.mocked(input).mockRejectedValueOnce(new Error("stop here"));
+        vi.mocked(text).mockRejectedValueOnce(new Error("stop here"));
         await runPlanCommand(
           { dir: root, resume: "plan-1", timeoutMinutes: 30, model: "sonnet", effort: "low" },
           again.context,

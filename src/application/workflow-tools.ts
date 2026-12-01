@@ -1,7 +1,17 @@
 /** The MCP server's tools and resources: the change workflow and the tasks (spec: mcp-server). */
 import { REVIEWS_FOLDER, SPEC_FILES, SPECS_FOLDER_NAME } from "../core/constants/paths.js";
 import { NOT_SET_UP_MESSAGE } from "../core/constants/plugin.js";
-import { RESOURCE_URIS } from "../core/constants/workflow.js";
+import {
+  BROAD_FOLDER_MESSAGE,
+  EMPTY_FOLDER_MESSAGE,
+  notSetUpStatusInputSchema,
+  SETUP_CARD_MESSAGE,
+  SETUP_READY,
+  setupAnswerMessage,
+  setupCard,
+  type FolderSetup,
+} from "../core/onboarding.js";
+import { ISO_DATE_LENGTH, RESOURCE_URIS } from "../core/constants/workflow.js";
 import {
   endFilesQuestion,
   isOwnWorkCommitted,
@@ -12,7 +22,7 @@ import {
   taskForOpenChange,
   withFiles,
 } from "../core/change-files.js";
-import { UsageError } from "../core/errors.js";
+import { LuseenError, UsageError } from "../core/errors.js";
 import { specNameSchema, taskInputSchema, type Task, type TaskInput, type TaskStatus } from "../core/tasks.js";
 import {
   advanceInputSchema,
@@ -37,7 +47,9 @@ import {
   gateQuestion,
   isNotesAnswer,
   isOpenChange,
+  linkAddedTask,
   qaReportInputSchema,
+  refinedTask,
   recordBlockReason,
   recordPreview,
   recordQaRun,
@@ -55,6 +67,7 @@ import {
   taskBlockInputSchema,
   taskIdInputSchema,
   tasksListInputSchema,
+  taskToAdd,
   withPending,
   type AnswerChoice,
   type Approver,
@@ -94,6 +107,7 @@ export interface TaskRecords {
   getTask(id: number): Task | undefined;
   addTask(input: TaskInput): Task;
   setStatus(id: number, status: TaskStatus): Task;
+  refineTask(id: number, refined: { readonly description: string; readonly spec: string }): Task;
 }
 
 export interface RunSummary {
@@ -132,6 +146,8 @@ export interface WorkflowPorts {
   };
   useTasks<T>(mode: "read" | "update" | "create", run: (tasks: TaskRecords | undefined) => T): T;
   roadmapText(): string;
+  /** onboarding FR-ONB-019: the next step of a new project being set up from Claude Code, if one is. */
+  projectSetup?(): Promise<string | undefined>;
   askUser(question: {
     readonly question: string;
     readonly answers: readonly string[];
@@ -260,7 +276,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     );
     if (typeof isAgreed !== "boolean" && !isAgreed.isError) return isAgreed;
     if (isAgreed !== true) return refused(stillOpenRefusal(state));
-    await ports.states.save(endForNewChange(state, ports.now()));
+    await endWithoutCommit(endForNewChange(state, ports.now()));
     return true;
   };
 
@@ -273,7 +289,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     );
     if (typeof answered !== "string") return answered;
     if (answered === "yes") {
-      await ports.states.save(endForNewChange(state, ports.now()));
+      await endWithoutCommit(endForNewChange(state, ports.now()));
       return true;
     }
     if (answered === "commit")
@@ -457,6 +473,68 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     return { files: files.changedFiles, sharedFiles: notes };
   };
 
+  /** FR-MCP-073: a task the workflow added stays on the board, open, when its change ends with nothing committed. */
+  const reopenAddedTask = (state: WorkflowState): void => {
+    const taskId = state.taskId;
+    if (!state.isTaskAdded || taskId === null) return;
+    // The change has ended either way; a task that can't be reopened, even with a locked database, is left as it is.
+    trackTask(() =>
+      ports.useTasks("update", (tasks) => {
+        const task = requireTasks(tasks, taskId).getTask(taskId);
+        if (task === undefined || task.status !== "in-progress") throw new UsageError(`Task ${taskId} stays as it is.`);
+        return requireTasks(tasks, taskId).setStatus(taskId, "open");
+      }),
+    );
+  };
+
+  const endWithoutCommit = async (ended: WorkflowState): Promise<void> => {
+    await ports.states.save(ended);
+    reopenAddedTask(ended);
+  };
+
+  /**
+   * FR-MCP-069 to FR-MCP-071: approved work is kept as a task: added when the change has none, or refined when it has.
+   * Returns the change as saved, or what went wrong, after the approval itself was saved.
+   */
+  const trackApprovedWork = async (
+    decided: WorkflowState,
+    before: WorkflowState,
+    gate: AskedGate,
+    answer: string,
+    summary: string | undefined,
+  ): Promise<WorkflowState | string> => {
+    const toAdd = taskToAdd(before, gate, answer, summary);
+    if (toAdd !== undefined) {
+      const added = trackTask(() =>
+        ports.useTasks("create", (tasks) => {
+          if (tasks === undefined) throw new UsageError("The task database couldn't be opened.");
+          return tasks.addTask(toAdd);
+        }),
+      );
+      if (typeof added === "string") return `The work couldn't be saved as a task: ${added}`;
+      // Linked at once, so a later failure never makes the next approval add a second task.
+      await ports.states.save(linkAddedTask(decided, added.id));
+      const status = gate === "G1" ? "in-progress" : "done";
+      const started = trackTask(() =>
+        ports.useTasks("update", (tasks) => requireTasks(tasks, added.id).setStatus(added.id, status)),
+      );
+      return typeof started === "string"
+        ? `Saved as task ${added.id}, but it couldn't be marked ${status}: ${started}`
+        : `Saved as task ${added.id}.`;
+    }
+    const taskId = before.taskId;
+    if (gate !== "G1" || answer !== "approve" || before.approverMode !== "user" || taskId === null) return decided;
+    const refined = trackTask(() =>
+      ports.useTasks("update", (tasks) => {
+        const task = requireTasks(tasks, taskId).getTask(taskId);
+        if (task === undefined) throw new UsageError(`Task ${taskId} doesn't exist.`);
+        const change = refinedTask(task, { spec: before.spec, summary, date: ports.now().slice(0, ISO_DATE_LENGTH) });
+        return change === undefined ? task : requireTasks(tasks, taskId).refineTask(taskId, change);
+      }),
+    );
+    return typeof refined === "string" ? `Task ${taskId} couldn't be refined: ${refined}` : decided;
+  };
+
   const advance = (to: WorkflowState["step"], summary: string | undefined) =>
     withOpen(async (state) => {
       const check = checkAdvance(state, to, to === "implement" ? await missingSpecFiles(state.spec) : []);
@@ -480,9 +558,13 @@ export function createWorkflowTools(ports: WorkflowPorts): {
           ? outcome
           : { ...outcome, message: `${outcome.message} Stage only these files, by path: ${commit.files.join(", ")}.` };
       const reply = await save(staged, { answer: answered.answer, ...commit });
+      if (reply.isError || !("state" in staged)) return reply;
+      const tracked = await trackApprovedWork(staged.state, state, gate, answered.answer, summary);
+      if (typeof tracked === "string")
+        return ok(`${staged.message} ${tracked}`, { answer: answered.answer, ...commit });
       // A task is done only once its change is approved, and the approval is saved first (FR-MCP-013, FR-MCP-024).
-      if (reply.isError || gate !== "G5" || answered.answer !== "approve" || state.taskId === null) return reply;
-      const taskId = state.taskId;
+      if (gate !== "G5" || answered.answer !== "approve" || tracked.taskId === null) return reply;
+      const taskId = tracked.taskId;
       const marked = changeTask(() =>
         ports.useTasks("update", (tasks) => requireTasks(tasks, taskId).setStatus(taskId, "done")),
       );
@@ -516,15 +598,17 @@ export function createWorkflowTools(ports: WorkflowPorts): {
                   total: uncommitted.total,
                 },
         };
+        const projectSetup = (await ports.projectSetup?.()) ?? null;
+        const setup = { setup: SETUP_READY, ...(projectSetup === null ? {} : { projectSetup }), ...extra };
         if (state === undefined)
-          return ok(`No change is open. Start one with workflow_begin.${report}`, { change: null, ...extra });
-        return ok(`The open change is ${describeChange(state)}.${report}`, { change: summarizeState(state), ...extra });
+          return ok(`No change is open. Start one with workflow_begin.${report}`, { change: null, ...setup });
+        return ok(`The open change is ${describeChange(state)}.${report}`, { change: summarizeState(state), ...setup });
       },
     },
     {
       name: "workflow_begin",
       description:
-        "Starts a change. changeType is feature, bug or no-behaviour (a refactor, formatting, a typo or a dependency update, which skips the spec gate). Give the spec it belongs to, and the task ID when it's a task.",
+        "Starts a change. changeType is feature, bug or no-behaviour (a refactor, formatting, a typo or a dependency update, which skips the spec gate). Give the spec it belongs to, and the task ID when it's a task; without a task, give a short title naming the change, which becomes its task once the user approves it.",
       inputSchema: beginInputSchema,
       run: async (input) => {
         const parsed = beginInputSchema.parse(input);
@@ -604,7 +688,11 @@ export function createWorkflowTools(ports: WorkflowPorts): {
           );
           if (typeof isAgreed !== "boolean") return isAgreed;
           const latest = (await findOpen()) ?? state;
-          return save(isAgreed ? resumeChange(latest, ports.now()) : endStoppedChange(latest, ports.now()));
+          if (isAgreed) return save(resumeChange(latest, ports.now()));
+          const ended = endStoppedChange(latest, ports.now());
+          const reply = await save(ended);
+          if (!reply.isError && "state" in ended) reopenAddedTask(ended.state);
+          return reply;
         }),
     },
     {
@@ -794,6 +882,19 @@ function requireTasks(tasks: TaskRecords | undefined, id: number): TaskRecords {
   return tasks;
 }
 
+/**
+ * FR-MCP-069 to FR-MCP-071: as changeTask, also for a locked or damaged database, since the approval is already saved
+ * and only its task is left undone.
+ */
+function trackTask(run: () => Task): Task | string {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof LuseenError) return error.message;
+    throw error;
+  }
+}
+
 /** The task, or the reason it couldn't be changed, such as a missing ID. */
 function changeTask(run: () => Task): Task | string {
   try {
@@ -810,14 +911,60 @@ function tasksCall(run: () => Task): Reply {
   return typeof task === "string" ? refused(task) : json({ task });
 }
 
-/** FR-PLUG-007: the only tool in a project that isn't set up, so the plugin's server starts in any folder. */
-export function createNotSetUpTools(): WorkflowTool[] {
+/** onboarding FR-ONB-016 to FR-ONB-018: what a folder that isn't set up needs from outside. */
+export interface NotSetUpPorts {
+  /** The version `npx` runs, so the commands match this server. */
+  readonly version: string;
+  readSetup(): Promise<FolderSetup>;
+  /** A home folder or a filesystem root, which is never set up. */
+  isBroadFolder(): Promise<boolean>;
+  /** FR-ONB-019: a new project's setup still open, such as one stopped after its brief, and its next step. */
+  openProject(): Promise<{ readonly planId: string; readonly nextStep: string } | undefined>;
+  /** Whether the folder is set up now, such as by the setup this server asked for. */
+  isSetUp(): boolean;
+  /** Offers every tool now that the folder is set up, and returns workflow_status's reply. */
+  upgrade(): Promise<Reply>;
+}
+
+/** FR-MCP-003, onboarding FR-ONB-016: before setup, workflow_status says how to set the folder up. */
+export function createNotSetUpTools(ports: NotSetUpPorts): WorkflowTool[] {
   return [
     {
       name: WORKFLOW_STATUS_TOOL,
-      description: WORKFLOW_STATUS_DESCRIPTION,
-      inputSchema: NO_INPUT,
-      run: () => Promise.resolve(ok(NOT_SET_UP_MESSAGE, { change: null })),
+      description: `${WORKFLOW_STATUS_DESCRIPTION} Before the project is set up, it says how to set it up; pass setupAnswer with the user's answer to the setup question.`,
+      inputSchema: notSetUpStatusInputSchema,
+      run: async (input) => {
+        if (ports.isSetUp()) return ports.upgrade();
+        const { setupAnswer } = notSetUpStatusInputSchema.parse(input);
+        const project = await ports.openProject();
+        if (project !== undefined)
+          return ok(
+            // The step says itself whether to call plan_resume, or to leave a setup another place is running.
+            `A new project's setup is in progress in planning session ${project.planId}. ${project.nextStep}`,
+            { change: null, setup: "new-project", planId: project.planId },
+          );
+        if (await ports.isBroadFolder()) return ok(BROAD_FOLDER_MESSAGE, { change: null, setup: "none" });
+        // The user answered the card, so the folder isn't estimated again.
+        if (setupAnswer !== undefined)
+          return ok(setupAnswerMessage(setupAnswer, ports.version), { change: null, setup: "existing" });
+        const setup = await ports.readSetup();
+        if (setup.kind === "empty")
+          return ok(`${NOT_SET_UP_MESSAGE}\n\n${EMPTY_FOLDER_MESSAGE}`, { change: null, setup: "empty" });
+        const estimate =
+          setup.files === null
+            ? null
+            : { files: setup.files, estimatedTokens: setup.estimatedTokens, estimatedCostUsd: setup.estimatedCostUsd };
+        return {
+          text: JSON.stringify({
+            status: "ask-user",
+            setup: "existing",
+            ...(estimate ?? {}),
+            card: setupCard(estimate),
+            message: `${NOT_SET_UP_MESSAGE}\n\n${SETUP_CARD_MESSAGE}`,
+          }),
+          isError: false,
+        };
+      },
     },
   ];
 }

@@ -81,6 +81,9 @@ export class AgentCallError extends LlmError {
   }
 }
 
+/** FR-ONB-004: a `claude mcp` command failed. It's expected, so it's reported with its output and exits 1. */
+export class ClaudeCommandError extends LuseenError {}
+
 /** The task database can't be used. It's expected, so it's reported without "unexpected" (FR-TASK-016). */
 export class TaskDatabaseError extends LuseenError {}
 

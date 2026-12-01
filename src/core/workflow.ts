@@ -66,6 +66,8 @@ export const beginInputSchema = z.strictObject({
   changeType: z.enum(CHANGE_TYPES),
   spec: specNameSchema,
   taskId: taskIdSchema.optional(),
+  /** FR-MCP-010: names the change, for the task its approval adds when it has none (FR-MCP-069). */
+  title: z.string().trim().min(1).max(TASK_LIMITS.title).optional(),
 });
 export const advanceInputSchema = z.strictObject({
   to: z.enum(STEPS.slice(1) as [Step, ...Step[]]),
@@ -157,6 +159,10 @@ export const workflowStateSchema = z.strictObject({
   files: z.array(z.string()).default([]),
   /** FR-MCP-064: the files already uncommitted when the change started; null in older states. */
   filesAtStart: z.array(z.string()).nullable().default(null),
+  /** FR-MCP-010: the change's name, secrets redacted; null in older states. */
+  title: z.string().nullable().default(null),
+  /** FR-MCP-072: its task was added by the workflow when the user approved it (FR-MCP-069, FR-MCP-070). */
+  isTaskAdded: z.boolean().default(false),
   startedAt: atSchema,
   updatedAt: atSchema,
 });
@@ -249,6 +255,8 @@ export function beginChange(
     version: WORKFLOW_STATE_VERSION,
     key: context.key,
     taskId: input.taskId ?? null,
+    title: input.title === undefined ? null : redact(input.title).text,
+    isTaskAdded: false,
     spec: input.spec,
     changeType: input.changeType,
     approverMode: context.approverMode,
@@ -810,6 +818,8 @@ export function summarizeState(state: WorkflowState) {
     status: state.status,
     reason: state.reason,
     taskId: state.taskId,
+    isTaskAdded: state.isTaskAdded,
+    title: state.title,
     spec: state.spec,
     changeType: state.changeType,
     approverMode: state.approverMode,
@@ -924,4 +934,49 @@ export function isCardAnswerConfirmed(pending: PendingQuestion, result: CardResu
   if (picked === undefined) return false;
   const choice = answerChoices(pending, pending.answers).find((item) => item.label === picked);
   return choice === undefined ? pending.notes === picked : choice.answer === pending.answer;
+}
+
+const NO_SUMMARY = "The agent gave no summary.";
+
+function cutText(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * FR-MCP-069, FR-MCP-070: the task approved work becomes when it has none: in manual mode, at G1, or at G5 for a
+ * change that skipped the spec.
+ */
+export function taskToAdd(state: WorkflowState, gate: AskedGate, answer: string, summary: string | undefined) {
+  if (state.approverMode !== "user" || state.taskId !== null || answer !== "approve") return undefined;
+  const isAdded = gate === "G1" || (gate === "G5" && state.changeType === "no-behaviour");
+  if (!isAdded) return undefined;
+  return {
+    title: state.title ?? `Change to ${state.spec}`,
+    description: cutText(summary === undefined ? NO_SUMMARY : redact(summary).text, TASK_LIMITS.text),
+    spec: state.spec,
+  };
+}
+
+/** FR-MCP-069: the change now works on the task its approval added. */
+export function linkAddedTask(state: WorkflowState, taskId: number): WorkflowState {
+  return { ...state, taskId, isTaskAdded: true };
+}
+
+/**
+ * FR-MCP-071: a linked task records each approved spec change, keeping its earlier text whole; undefined when there's
+ * nothing to change.
+ */
+export function refinedTask(
+  task: { readonly description: string | null; readonly spec: string | null },
+  change: { readonly spec: string; readonly summary: string | undefined; readonly date: string },
+): { readonly description: string; readonly spec: string } | undefined {
+  if (change.summary === undefined) return undefined;
+  const earlier = task.description ?? "";
+  const room = TASK_LIMITS.text - earlier.length;
+  if (room <= 1) return undefined;
+  const appended = `${earlier === "" ? "" : "\n\n"}Approved spec change (${change.date}): ${redact(change.summary).text}`;
+  return {
+    description: `${earlier}${cutText(appended, room)}`,
+    spec: task.spec ?? change.spec,
+  };
 }

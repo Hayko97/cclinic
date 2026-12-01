@@ -8,6 +8,13 @@ import { BRIEF_FILE } from "../core/constants/agents.js";
 import { DESIGN_SYSTEM_PATH, STYLE_GUIDE_PATH } from "../core/design.js";
 import { AgentSessionError, UsageError } from "../core/errors.js";
 import {
+  PROJECT_DONE_MESSAGE,
+  projectContinueStep,
+  projectDesignStep,
+  projectRoadmapStep,
+  projectSpecsStep,
+} from "../core/onboarding.js";
+import {
   roadmapRequest,
   type PlanSession,
   type ProjectPhase,
@@ -225,4 +232,74 @@ export function projectSummary(ports: ProjectPorts, session: PlanSession): strin
       ? "Next: open a coding agent in this folder and ask it to plan the first task."
       : `Next: open a coding agent in this folder, such as Claude Code, and say "work on task ${taskId}".`,
   ].join("\n");
+}
+
+/**
+ * onboarding FR-ONB-019: in Claude Code, the session itself runs each step after the brief, so this says what to do
+ * next, moving the session on as far as what's already done allows. The design step ends only once Claude Code says
+ * it ran (`isDesignDone`), so a status call during a long design run never skips it.
+ */
+export async function nextProjectStep(
+  ports: ProjectPorts,
+  id: string,
+  version: string,
+  isDesignDone = false,
+): Promise<string> {
+  const session = await readSession(ports, id);
+  switch (projectOf(session).phase) {
+    case "brief":
+      return "Propose the brief with brief_propose first.";
+    case "specs":
+      if (!ports.hasDocuments()) return projectSpecsStep(version, id);
+      await writeProjectSpecs(ports, id);
+      return nextProjectStep(ports, id, version);
+    case "roadmap": {
+      const { folder, names } = ports.specs();
+      const request = (await takeRoadmapRequest(ports, id)) ?? roadmapRequest(folder, names);
+      return projectRoadmapStep(id, request);
+    }
+    case "design":
+      if (!isDesignDone) return projectDesignStep(version, id);
+      if (ports.hasDesign()) await writeProjectDesign(ports, id);
+      else await continueWithoutDesign(ports, id);
+      return nextProjectStep(ports, id, version);
+    case "done":
+      return `${projectSummary(ports, session)}\n\n${PROJECT_DONE_MESSAGE}`;
+  }
+}
+
+/**
+ * FR-ONB-019: what to do next, changing nothing, for a status call: only plan_resume, from the session that holds the
+ * setup, moves it on, so a status call never takes a step the terminal or the GUI is running.
+ */
+export async function describeProjectStep(ports: ProjectPorts, id: string, version: string): Promise<string> {
+  const session = await readSession(ports, id);
+  switch (projectOf(session).phase) {
+    case "brief":
+      return projectContinueStep(id, "The brief isn't approved yet.");
+    case "specs":
+      return ports.hasDocuments() ? projectContinueStep(id, "The specs are written.") : projectSpecsStep(version, id);
+    case "roadmap":
+      return projectContinueStep(id, "The first roadmap is next.");
+    case "design":
+      return projectDesignStep(version, id);
+    case "done":
+      return `${projectSummary(ports, session)}\n\n${PROJECT_DONE_MESSAGE}`;
+  }
+}
+
+/** The next step, or why it can't be taken, such as a design draft that failed its checks, as text for the agent. */
+export async function describeNextProjectStep(
+  ports: ProjectPorts,
+  id: string,
+  version: string,
+  isDesignDone = false,
+): Promise<string> {
+  try {
+    return await nextProjectStep(ports, id, version, isDesignDone);
+  } catch (error) {
+    if (error instanceof UsageError || error instanceof AgentSessionError)
+      return `The setup's next step failed: ${error.message} Tell the user, and call plan_resume to try it again.`;
+    throw error;
+  }
 }

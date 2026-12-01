@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { confirm, input, select } from "@inquirer/prompts";
+import { confirm, select, text } from "@clack/prompts";
 import { chromium } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -25,9 +25,15 @@ import { beginChange, stateKey } from "../../src/core/workflow.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const selectMock = vi.mocked(select);
-const inputMock = vi.mocked(input);
+const inputMock = vi.mocked(text);
 const confirmMock = vi.mocked(confirm);
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -252,8 +258,8 @@ describe("QA: sessions moving between places", () => {
         value: undefined,
       }));
       selectMock.mockImplementationOnce((config) => {
-        const choices = config.choices as readonly { name: string; value: unknown }[];
-        expect(choices.map((choice) => choice.name).join("\n")).toContain(planId);
+        const choices = config.options as readonly { label: string; value: unknown }[];
+        expect(choices.map((choice) => choice.label).join("\n")).toContain(planId);
         return Promise.resolve(choices[0]?.value);
       });
       typing("Patients");

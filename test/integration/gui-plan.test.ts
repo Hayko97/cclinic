@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { input, select } from "@inquirer/prompts";
+import { select, text } from "@clack/prompts";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
@@ -20,7 +20,13 @@ import { answerLastMessage, newPlanSession, type PlanSession, type RoadmapPropos
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 import { openStream, sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 
 /** Starting the fake `claude`, and its `luseen mcp --plan` server, can take a few seconds on a busy machine. */
 const WAIT = { timeout: 30_000, interval: 100 };
@@ -292,7 +298,7 @@ describe("Plan through the API", () => {
       const other = project();
       const cli = agentHarness({ rules: [replying("Who pays?")] });
       vi.mocked(select).mockResolvedValueOnce("new");
-      vi.mocked(input).mockResolvedValueOnce("Add checkout").mockRejectedValueOnce(new Error("stop here"));
+      vi.mocked(text).mockResolvedValueOnce("Add checkout").mockRejectedValueOnce(new Error("stop here"));
       await runPlanCommand({ dir: other, timeoutMinutes: 30, model: "sonnet", effort: "low" }, cli.context).catch(
         () => undefined,
       );

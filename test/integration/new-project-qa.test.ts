@@ -1,7 +1,7 @@
 /** QA: a new project's phases, stops, resumes and cancels in the terminal (roadmap-planning FR-PLAN-047 to 057). */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { confirm, input, select } from "@inquirer/prompts";
+import { CANCEL_SYMBOL, confirm, select, text } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
 import { writeProjectBrief } from "../../src/adapters/storage/project-files.js";
@@ -13,8 +13,14 @@ import { decisionPorts } from "../../src/cli/planning-ports.js";
 import type { PlanSession, RoadmapProposal } from "../../src/core/planning.js";
 import { agentHarness, makeTempFolder, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
-const inputMock = vi.mocked(input);
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
+const inputMock = vi.mocked(text);
 const selectMock = vi.mocked(select);
 const confirmMock = vi.mocked(confirm);
 
@@ -80,13 +86,9 @@ function typing(...messages: string[]): void {
   for (const message of messages) inputMock.mockResolvedValueOnce(message);
 }
 
-/** Ctrl+C at the prompt, as @inquirer reports it. */
+/** Ctrl+C at the prompt, as @clack/prompts reports it. */
 function pressCtrlC(): void {
-  inputMock.mockImplementationOnce(() => {
-    const error = new Error("User force closed the prompt");
-    error.name = "ExitPromptError";
-    return Promise.reject(error);
-  });
+  inputMock.mockResolvedValueOnce(CANCEL_SYMBOL);
 }
 
 async function onlySession(root: string): Promise<PlanSession> {
@@ -129,13 +131,9 @@ const generationCalls = (harness: Harness) =>
 const pmTurns = (harness: Harness) =>
   harness.calls().filter((call) => call.args.includes("--session-id") || call.args.includes("--resume"));
 
-/** Ctrl+C at a menu, as @inquirer reports it. */
+/** Ctrl+C at a menu, as @clack/prompts reports it. */
 function pressCtrlCAtMenu(): void {
-  selectMock.mockImplementationOnce(() => {
-    const error = new Error("User force closed the prompt");
-    error.name = "ExitPromptError";
-    return Promise.reject(error);
-  });
+  selectMock.mockResolvedValueOnce(CANCEL_SYMBOL);
 }
 
 /** The PM's roadmap turn that ends without proposing anything, so the session stays at its roadmap (FR-PLAN-053). */
@@ -537,9 +535,9 @@ describe("QA run 2: the design phase in the terminal", () => {
       // The failure is shown, then retry, continue without design, or stop and continue later are offered (FR-PLAN-054).
       const question = selectMock.mock.calls[0]?.[0];
       expect(question?.message, said.slice(-1500)).toBe(DESIGN_FAILED);
-      const choices = question?.choices as readonly { value: string; name: string }[] | undefined;
+      const choices = question?.options as readonly { value: string; label: string }[] | undefined;
       expect(choices?.map((choice) => choice.value)).toEqual(["retry", "skip", "later"]);
-      expect(choices?.map((choice) => choice.name)).toEqual([
+      expect(choices?.map((choice) => choice.label)).toEqual([
         "Retry it",
         "Continue without design",
         "Stop, and continue later",
@@ -553,7 +551,7 @@ const designCalls = (harness: Harness) =>
   harness.calls().filter((call) => call.prompt.startsWith("Create the design system for the project"));
 const questions = () => selectMock.mock.calls.map((call) => (call[0] as { message: string }).message);
 const choicesOf = (index: number) =>
-  ((selectMock.mock.calls[index]?.[0] as { choices?: readonly { value: unknown }[] } | undefined)?.choices ?? []).map(
+  ((selectMock.mock.calls[index]?.[0] as { options?: readonly { value: unknown }[] } | undefined)?.options ?? []).map(
     (choice) => choice.value,
   );
 

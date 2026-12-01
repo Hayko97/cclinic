@@ -195,7 +195,8 @@ describe("luseen gui", () => {
     };
     expect(Object.keys(manifest.dependencies).sort()).toEqual([
       "@anthropic-ai/sdk",
-      "@inquirer/prompts",
+      // Replaced @inquirer/prompts for the terminal's questions and step rail (onboarding FR-ONB-011, FR-ONB-012).
+      "@clack/prompts",
       "@modelcontextprotocol/sdk",
       "commander",
       "ignore",

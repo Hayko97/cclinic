@@ -27,8 +27,8 @@ const RENAMED_VARIABLES = [
   [ENV_VARS.LEGACY_EFFORT, ENV_VARS.EFFORT],
 ] as const;
 
-/** Commands that never work on a project folder. */
-const WITHOUT_PROJECT: ReadonlySet<string> = new Set(["guide", "model", SESSION_LINK_COMMAND]);
+/** Commands that never work on a project folder, so a cclinic folder where they run is left alone (FR-ONB-001). */
+const WITHOUT_PROJECT: ReadonlySet<string> = new Set(["guide", "model", "install", "uninstall", SESSION_LINK_COMMAND]);
 
 export async function migrateUserSettings(environment: NodeJS.ProcessEnv, reporter: Reporter): Promise<void> {
   for (const [legacy, name] of RENAMED_VARIABLES) {

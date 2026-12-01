@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { confirm, select } from "@inquirer/prompts";
+import { confirm, select } from "@clack/prompts";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyUser } from "../../src/adapters/notify/desktop-notifier.js";
@@ -19,7 +19,13 @@ import type { RoadmapPlan } from "../../src/core/tasks.js";
 import { beginChange } from "../../src/core/workflow.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
 const confirmMock = vi.mocked(confirm);
 const selectMock = vi.mocked(select);
 
@@ -1079,8 +1085,8 @@ describe("luseen auto on a real repository", () => {
         harness.context,
       ),
     ).toBe(0);
-    const menu = selectMock.mock.calls[0]?.[0] as unknown as { choices: { name: string }[] };
-    expect(menu.choices.map((choice) => choice.name)).toEqual([
+    const menu = selectMock.mock.calls[0]?.[0] as unknown as { options: { label: string }[] };
+    expect(menu.options.map((choice) => choice.label)).toEqual([
       "#1 Launch [planned] - 1 tasks to run",
       "#2 Second [planned] - 2 tasks to run",
     ]);

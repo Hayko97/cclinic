@@ -29,6 +29,39 @@ if (args[0] === "--version") {
   console.log(process.env.FAKE_CLAUDE_VERSION ?? "2.1.319 (Claude Code)");
   process.exit(0);
 }
+// `claude mcp add --scope user <name> -- <command> <args...>` and `claude mcp remove --scope user <name>` change the
+// user-scope servers in .claude.json (in CLAUDE_CONFIG_DIR, or HOME), as Claude Code does. Each call is recorded.
+// FAKE_CLAUDE_MCP_FAIL: a message `mcp add` fails with, exiting 1, changing nothing.
+if (args[0] === "mcp") {
+  const path = require("node:path");
+  if (record) fs.appendFileSync(record, `${JSON.stringify({ args, cwd: process.cwd(), prompt: "" })}\n`);
+  if (args[1] === "add" && process.env.FAKE_CLAUDE_MCP_FAIL) {
+    console.error(process.env.FAKE_CLAUDE_MCP_FAIL);
+    process.exit(1);
+  }
+  const folder = process.env.CLAUDE_CONFIG_DIR || process.env.HOME;
+  const file = path.join(folder, ".claude.json");
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  const servers = settings.mcpServers ?? {};
+  const name = args[args.indexOf("--scope") + 2];
+  if (args[1] === "add") {
+    if (servers[name] !== undefined) {
+      console.error(`MCP server ${name} already exists in user config`);
+      process.exit(1);
+    }
+    const command = args.slice(args.indexOf("--") + 1);
+    servers[name] = { type: "stdio", command: command[0], args: command.slice(1), env: {} };
+  } else if (args[1] === "remove") {
+    if (servers[name] === undefined) {
+      console.error(`No user-scoped MCP server found with name: ${name}`);
+      process.exit(1);
+    }
+    delete servers[name];
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...settings, mcpServers: servers }, null, 2));
+  console.log(`${args[1] === "add" ? "Added" : "Removed"} MCP server ${name}`);
+  process.exit(0);
+}
 if (args[0] === "auth") {
   const loggedIn = process.env.FAKE_CLAUDE_LOGGED_OUT === undefined;
   const authMethod = process.env.ANTHROPIC_API_KEY ? "api_key" : loggedIn ? "claude.ai" : "none";

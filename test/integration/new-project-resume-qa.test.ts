@@ -1,7 +1,7 @@
 /** QA run 3 (DEF-3): resuming a new project stopped at its first roadmap, in the terminal and in the GUI (FR-PLAN-048, 053, 061). */
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { input, select } from "@inquirer/prompts";
+import { CANCEL_SYMBOL, select, text } from "@clack/prompts";
 import { chromium, type Browser } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
@@ -12,8 +12,14 @@ import type { PlanSession, RoadmapProposal } from "../../src/core/planning.js";
 import { agentHarness, makeTempFolder, type FakeClaudeRule } from "../support/helpers.js";
 import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
-vi.mock("@inquirer/prompts", () => ({ confirm: vi.fn(), select: vi.fn(), input: vi.fn() }));
-const inputMock = vi.mocked(input);
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: vi.fn(),
+  select: vi.fn(),
+  multiselect: vi.fn(),
+  text: vi.fn(),
+}));
+const inputMock = vi.mocked(text);
 const selectMock = vi.mocked(select);
 
 const SLOW = 180_000;
@@ -116,11 +122,7 @@ const pmTurns = (harness: Harness) =>
 const asked = () => selectMock.mock.calls.map((call) => (call[0] as { message: string }).message);
 
 function pressCtrlC(): void {
-  inputMock.mockImplementationOnce(() => {
-    const error = new Error("User force closed the prompt");
-    error.name = "ExitPromptError";
-    return Promise.reject(error);
-  });
+  inputMock.mockResolvedValueOnce(CANCEL_SYMBOL);
 }
 
 /** The roadmap turn stops for missing planning tools, and the user picks "later". */
