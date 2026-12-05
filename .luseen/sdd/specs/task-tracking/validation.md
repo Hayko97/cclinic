@@ -19,3 +19,4 @@ Acceptance criteria from the user's point of view.
 | VAL-TASK-013 | FR-TASK-024, FR-TASK-025, FR-TASK-026 | I can see which roadmaps exist and how far along each is | One command lists every roadmap with its status and task counts, and another shows a roadmap's milestones and tasks in full |
 | VAL-TASK-014 | FR-TASK-028, FR-TASK-029 | I can drop a roadmap without losing tasks | Removing a roadmap keeps its tasks, and a wrong ID gives a clear error and changes nothing |
 | VAL-TASK-015 | FR-TASK-030 | I can tell which tasks the agents added and why | A task added during an automated run shows that the PM added it, in which run, for which task, and whether it's DevOps work |
+| VAL-TASK-016 | FR-TASK-031, FR-TASK-032, FR-TASK-033 | I can mark a task to be done without luseen's workflow | I can turn the workflow off or on for a task, or add one with it off, and every task list shows which tasks have it off |

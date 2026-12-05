@@ -1283,3 +1283,81 @@ describe("notifications", () => {
     expect(written).toContain("Run completed");
   });
 });
+
+describe("the workflow switch in automated runs", () => {
+  it("TC-AUTO-117: no run starts while the project's workflow is off, not even a dry run", async () => {
+    const root = repository();
+    roadmap(root, planned("a"));
+    writeProject(root, { ".luseen/settings.json": JSON.stringify({ workflow: "off" }) });
+    for (const options of [{}, { dryRun: true }]) {
+      const refused = await auto(root, agentHarness(), options).catch((caught: unknown) => caught);
+      expect(refused).toBeInstanceOf(UsageError);
+      expect((refused as Error).message).toContain("luseen enable");
+    }
+    expect(existsSync(path.join(root, ".luseen/auto"))).toBe(false);
+    expect(git(root, "branch", "--list", "luseen/*")).toBe("");
+  });
+
+  it("TC-AUTO-118: a task with the workflow off is built and merged with no spec review, QA or reviews", async () => {
+    const root = repository();
+    roadmap(root, planned("a"), planned("b"));
+    const store = openStore(root);
+    store.setWorkflow(1, "off");
+    store.close();
+    const rules = happyRules(
+      [2],
+      [
+        {
+          match: "developer agent.*Task #1:.*## Stage: work without the workflow",
+          times: 0,
+          write: { "src/t1.txt": "task 1\n" },
+          output: { result: "done", summary: "ok" },
+        },
+      ],
+    );
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness, { dryRun: true })).toBe(0);
+    expect(harness.output.out).toContain("#1 Task a (workflow off)");
+    expect(await auto(root, harness)).toBe(0);
+    const forTask1 = harness.calls().filter((call) => /Task #1:/.test(call.prompt));
+    expect(forTask1.map((call) => /^You are (?:a |the |luseen's )?(\w+)/.exec(call.prompt)?.[1])).toEqual([
+      "developer",
+    ]);
+    const forTask2 = harness.calls().filter((call) => /Task #2:/.test(call.prompt));
+    expect(forTask2.some((call) => call.prompt.includes("QA agent"))).toBe(true);
+    expect(forTask2.some((call) => call.prompt.startsWith("You are the PM agent, reviewing a spec change"))).toBe(true);
+    expect(forTask2.some((call) => call.prompt.startsWith("You are the PM agent, reviewing finished work"))).toBe(true);
+    expect(forTask1.some((call) => call.prompt.includes("Stage: spec"))).toBe(false);
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(git(root, "log", "--format=%B", "-1", `luseen/auto/${state.runId}/task-1`).trim()).toBe("#1 Task a");
+    expect(readFileSync(path.join(runFolderOf(root), "report.md"), "utf8")).toContain("done, workflow off");
+    const after = openStore(root);
+    expect([after.getTask(1)?.status, after.getTask(2)?.status]).toEqual(["done", "done"]);
+    after.close();
+  });
+
+  it("TC-AUTO-119: a developer that doesn't finish a task with the workflow off fails the attempt", async () => {
+    const root = repository();
+    roadmap(root, planned("a"));
+    const store = openStore(root);
+    store.setWorkflow(1, "off");
+    store.close();
+    const rules: FakeClaudeRule[] = [
+      {
+        match: "developer agent.*Task #1:.*## Stage: work without the workflow",
+        times: 0,
+        output: { result: "stuck", summary: "can't" },
+      },
+    ];
+    const harness = agentHarness({ rules });
+    expect(await auto(root, harness, { maxAttempts: 1 })).toBe(1);
+    expect(harness.calls().some((call) => call.prompt.startsWith("You are luseen's diagnosis agent"))).toBe(true);
+    const work = harness.calls().filter((call) => call.prompt.includes("## Stage: work without the workflow"));
+    expect(work).toHaveLength(3);
+    expect(work[0]?.prompt).not.toContain("The previous round didn't finish the work");
+    expect(work[1]?.prompt).toContain("The previous round didn't finish the work:\ncan't");
+    const state = JSON.parse(readFileSync(path.join(runFolderOf(root), "run.json"), "utf8")) as RunState;
+    expect(state.tasks[0]?.attempts[0]?.failedStep).toBe("work");
+    expect(git(root, "log", "--format=%s", state.runBranch)).not.toContain("#1 Task a");
+  });
+});

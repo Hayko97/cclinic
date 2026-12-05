@@ -3,7 +3,9 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Command } from "commander";
 import { projectPaths } from "../adapters/storage/document-store.js";
+import { findRunHoldingTask } from "../adapters/storage/run-store.js";
 import { openTaskStore, type OpenMode, type TaskStore } from "../adapters/storage/task-store.js";
+import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
 import { UsageError } from "../core/errors.js";
 import {
   buildOverview,
@@ -18,8 +20,12 @@ import {
   renderTaskList,
   summarizeRoadmap,
   taskInputSchema,
+  type Task,
   type TaskStatus,
+  type WorkflowSwitch,
 } from "../core/tasks.js";
+import { isOpenChange } from "../core/workflow.js";
+import { switchedText, taskSwitchRefusal } from "../core/workflow-switch.js";
 import type { CommandContext } from "./command-context.js";
 import { commandHelp } from "./guide.js";
 import { collect } from "./options.js";
@@ -84,6 +90,28 @@ function addPlanOnlyCommand(parent: Command, name: string, what: string, context
     context.reporter.debug(`Refused tasks ${parent.name()} ${name}.`);
     throw new UsageError(`${what} isn't available here. ${PLAN_HINT}`);
   });
+}
+
+/** FR-TASK-032, mcp-server FR-MCP-081: sets a task's switch, refusing to turn off a task a change or a run works on. */
+export async function switchTask(
+  target: string,
+  id: number,
+  workflow: WorkflowSwitch,
+): Promise<{ readonly task: Task; readonly isChanged: boolean }> {
+  if (workflow === "off") {
+    const open = (await openWorkflowStore(target).list()).find(isOpenChange);
+    const refusal = taskSwitchRefusal(id, open, await findRunHoldingTask(target, id));
+    if (refusal !== undefined) throw new UsageError(refusal);
+  }
+  const store = openTaskStore(projectPaths(target, undefined).tool, "update");
+  try {
+    const task = store?.getTask(id);
+    if (store === undefined || task === undefined) throw new UsageError(`Task ${id} doesn't exist.`);
+    if (task.workflow === workflow) return { task, isChanged: false };
+    return { task: store.setWorkflow(id, workflow), isChanged: true };
+  } finally {
+    store?.close();
+  }
 }
 
 export function readOverview(store: TaskStore | undefined) {
@@ -175,6 +203,7 @@ export function addTasksCommand(program: Command, context: CommandContext): void
       .option("--description <text>", "details and acceptance notes")
       .option("--spec <name>", "spec it belongs to, such as user-login")
       .option("--depends-on <id>", "a task that must be done first. Repeatable", collect, [])
+      .option("--no-workflow", "work on it without luseen's spec, QA, review and approval steps")
       .option("--milestone <id>", "not available: use luseen plan --task"),
     'luseen tasks add --title "Lock accounts" --spec auth --depends-on 2 --json',
   ).action(
@@ -184,6 +213,7 @@ export function addTasksCommand(program: Command, context: CommandContext): void
         description?: string;
         spec?: string;
         dependsOn: readonly string[];
+        workflow: boolean;
         milestone?: string;
       },
     ) => {
@@ -197,7 +227,10 @@ export function addTasksCommand(program: Command, context: CommandContext): void
         dependsOn: options.dependsOn.map((value) => parseId(value, "task")),
       });
       await withStore(options, "create", context, (store) => {
-        const task = requireStore(store, "The task database").addTask(input);
+        const task = requireStore(store, "The task database").addTask({
+          ...input,
+          workflow: options.workflow ? "on" : "off",
+        });
         return { text: `Added task ${task.id}: ${task.title}`, json: { task } };
       });
     },
@@ -239,6 +272,25 @@ export function addTasksCommand(program: Command, context: CommandContext): void
         const task = requireStore(store, `Task ${id}`).setStatus(id, status);
         return { text: `Task ${task.id} is ${task.status}: ${task.title}`, json: { task } };
       });
+    });
+  }
+
+  const switchCommands: readonly (readonly [string, WorkflowSwitch, string])[] = [
+    ["enable", "on", "Use luseen's workflow for a task again"],
+    ["disable", "off", "Work on a task without luseen's spec, QA, review and approval steps"],
+  ];
+  for (const [name, workflow, description] of switchCommands) {
+    withCommonOptions(
+      tasks.command(name).description(description).argument("<id>", "task ID"),
+      `luseen tasks ${name} 3`,
+    ).action(async (given: string, options: TasksOptions) => {
+      const id = parseId(given, "task");
+      const { task, isChanged } = await switchTask(await projectFolder(options.dir), id, workflow);
+      context.reporter.result(
+        options.json === true
+          ? JSON.stringify({ status: "success", task, isChanged })
+          : switchedText(`task ${task.id}`, task.workflow, isChanged),
+      );
     });
   }
 

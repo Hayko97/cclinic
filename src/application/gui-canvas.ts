@@ -34,6 +34,8 @@ import {
 import type { SendEvent } from "../core/gui.js";
 import { limitsView, type LimitsView, type PlanLimits } from "../core/limits.js";
 import { redact } from "../core/redaction.js";
+import type { WorkflowSwitch } from "../core/tasks.js";
+import type { ProjectSettings } from "../core/workflow-switch.js";
 import { readReviews, type ReadRunReview } from "./gui-review.js";
 
 export interface CanvasPorts {
@@ -57,6 +59,8 @@ export interface CanvasPorts {
   readonly readRunReview?: ReadRunReview;
   /** FR-GUI-083: the newest Claude plan limits luseen saved, or null when none are known. */
   readonly readLimits: () => Promise<PlanLimits | null>;
+  /** FR-GUI-103: the project's workflow switch; without it, the switch shows on. */
+  readonly readWorkflow?: () => Promise<ProjectSettings>;
   readonly now: () => Date;
   /** Runs `run` every `ms`, and returns what stops it. `run` resolves once its check is done. */
   readonly every: (ms: number, run: () => Promise<void>) => () => void;
@@ -85,6 +89,8 @@ export interface CanvasPayload {
   readonly foldLines: number;
   /** FR-GUI-083: the Claude plan limits to mirror, or null when none are known. */
   readonly limits: LimitsView | null;
+  /** FR-GUI-103: the project's workflow switch, and why `.luseen/settings.json` can't be used, if it can't. */
+  readonly workflow: { readonly state: WorkflowSwitch; readonly problem: string | null };
 }
 
 /**
@@ -134,7 +140,13 @@ export async function readCanvas(ports: CanvasPorts): Promise<CanvasPayload> {
       .readLimits()
       .then((limits) => (limits === null ? null : limitsView(limits, ports.now())))
       .catch(() => null),
+    workflow: await readWorkflow(ports),
   };
+}
+
+async function readWorkflow(ports: CanvasPorts): Promise<CanvasPayload["workflow"]> {
+  const settings = await ports.readWorkflow?.();
+  return { state: settings?.workflow ?? "on", problem: settings?.problem ?? null };
 }
 
 /** FR-GUI-022, FR-GUI-075: the canvas now, then each time it changes. */

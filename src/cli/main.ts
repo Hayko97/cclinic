@@ -15,11 +15,13 @@ import {
   exitCodeFor,
   RESUME_HINT,
   LlmError,
+  SettingsFileError,
   TaskDatabaseError,
   UncommittedProjectError,
   UsageError,
   ValidationFailedError,
 } from "../core/errors.js";
+import { runSwitchCommand } from "./workflow-switch-command.js";
 import { runDesignCommand, type DesignCommandOptions } from "./design-command.js";
 import { runEnvironmentCommand, type EnvironmentCommandOptions } from "./environment-command.js";
 import { runGenerate, type CommandContext, type GenerateOptions } from "./generate-command.js";
@@ -323,6 +325,21 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
       await runMcpCommand(options, context);
     });
 
+  for (const [name, workflow, description] of [
+    ["enable", "on", "Turn luseen's workflow back on for this project"],
+    ["disable", "off", "Turn luseen's workflow off for this project: agents work without its steps"],
+  ] as const) {
+    program
+      .command(name)
+      .description(description)
+      .option("-C, --dir <path>", "project folder (default: the current folder)")
+      .option("--json", "print JSON")
+      .addHelpText("after", commandHelp(`luseen ${name}`, `luseen ${name} -C ./my-project`))
+      .action(async (options: { dir?: string; json?: boolean }) => {
+        await runSwitchCommand(workflow, options, context);
+      });
+  }
+
   program
     .command("approve")
     .description("Answer an approval question the MCP server is waiting on, in your own terminal")
@@ -406,7 +423,10 @@ function reportFailure(error: unknown, code: number, isJson: boolean, reporter: 
   const problems = error instanceof ValidationFailedError ? error.problems : [];
   const hint = error instanceof LlmError && !message.includes(RESUME_HINT) ? ` ${RESUME_HINT}` : "";
   const isExpected =
-    code !== EXIT_CODES.internal || error instanceof TaskDatabaseError || error instanceof ClaudeCommandError;
+    code !== EXIT_CODES.internal ||
+    error instanceof TaskDatabaseError ||
+    error instanceof ClaudeCommandError ||
+    error instanceof SettingsFileError;
 
   reporter.error(`${isExpected ? message : `Something unexpected went wrong: ${message}`}${hint}`);
   for (const problem of problems) reporter.notice(`  - ${problem}`);

@@ -27,6 +27,7 @@ import {
   newTaskRun,
   parseMissingWork,
   pmAnswerSchema,
+  directWorkSchema,
   qaResultSchema,
   readyTasks,
   specReviewSchema,
@@ -355,6 +356,23 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
       });
     const develop = (step: string, stage: DeveloperStage) =>
       call(step, developerRole, buildDeveloperPrompt(context, stage));
+
+    // FR-AUTO-063: with the workflow off, the developer's own "done" is the only step before the merge.
+    if (task.workflow === "off") {
+      let workFeedback: string | null = null;
+      for (let round = 1; ; round += 1) {
+        const worked = await call(
+          `work-${round}`,
+          developerRole,
+          buildDeveloperPrompt(context, { kind: "direct", feedback: workFeedback }),
+          directWorkSchema,
+        );
+        if (worked.isOk && worked.value.result === "done") return [];
+        const reason: string = worked.isOk ? worked.value.summary : worked.reason;
+        if (round >= AUTO_LIMITS.roundsPerStage) throw limitReached("work", "work rounds", reason);
+        workFeedback = reason;
+      }
+    }
 
     // Spec, approved by the PM before any implementation (FR-AUTO-019, FR-AUTO-020).
     let feedback: string | null = null;
@@ -719,6 +737,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     addedInRun: state.runId,
     addedForTask: null,
     role: "developer",
+    workflow: "on",
   });
 
   const setEarlierRun = (runId: string, change: Partial<EarlierRunResult>): void => {

@@ -585,7 +585,11 @@ export const jobRequestSchema = z.discriminatedUnion("command", [
     description: textSchema.optional(),
     spec: specNameSchema.optional(),
     dependsOn: z.array(idSchema).max(GUI_MAX_DEPENDENCIES).default([]),
+    // FR-GUI-105
+    workflow: z.boolean().default(true),
   }),
+  // FR-GUI-103: the project's workflow switch.
+  z.strictObject({ command: z.enum(["enable", "disable"]) }),
   z.strictObject({ command: z.enum(["tasks-depend", "tasks-undepend"]), id: idSchema, on: idSchema }),
   // FR-GUI-088, FR-GUI-089: a new project's specs and design, started only by its planning session.
   z.strictObject({
@@ -596,7 +600,15 @@ export const jobRequestSchema = z.discriminatedUnion("command", [
   // FR-GUI-098: the environment set up on a finished run's code, started only by its Set up preview.
   z.strictObject({ command: z.literal("review-environment"), folder: z.string().regex(REVIEW_FOLDER_PATTERN) }),
   z.strictObject({
-    command: z.enum(["tasks-start", "tasks-done", "tasks-remove", "milestone-remove", "roadmap-remove"]),
+    command: z.enum([
+      "tasks-start",
+      "tasks-done",
+      "tasks-enable",
+      "tasks-disable",
+      "tasks-remove",
+      "milestone-remove",
+      "roadmap-remove",
+    ]),
     id: idSchema,
   }),
 ]);
@@ -679,13 +691,19 @@ export function jobArgs(request: JobRequest): string[] {
         ...(request.description === undefined ? [] : [`--description=${request.description}`]),
         ...(request.spec === undefined ? [] : [`--spec=${request.spec}`]),
         ...request.dependsOn.map((id) => `--depends-on=${id}`),
+        ...(request.workflow ? [] : ["--no-workflow"]),
         "--json",
       ];
+    case "enable":
+    case "disable":
+      return [request.command, "--json"];
     case "tasks-depend":
     case "tasks-undepend":
       return ["tasks", request.command.slice(TASKS_PREFIX.length), String(request.id), `--on=${request.on}`, "--json"];
     case "tasks-start":
     case "tasks-done":
+    case "tasks-enable":
+    case "tasks-disable":
     case "tasks-remove":
       return ["tasks", request.command.slice(TASKS_PREFIX.length), String(request.id), "--json"];
     case "milestone-remove":

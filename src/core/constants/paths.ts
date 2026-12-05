@@ -9,6 +9,8 @@ export const LOCK_FILE_NAME = ".lock";
 /** Held for a moment by the one process removing an abandoned lock. */
 export const LOCK_BREAKER_SUFFIX = ".break";
 export const TASKS_DB_FILE = "tasks.db";
+/** mcp-server FR-MCP-075: the project's settings, such as the workflow switch. */
+export const SETTINGS_FILE = "settings.json";
 /** The task database and the side files SQLite may write next to it. */
 export const TASKS_DB_FILES: readonly string[] = ["", "-journal", "-wal", "-shm"].map(
   (suffix) => `${TASKS_DB_FILE}${suffix}`,

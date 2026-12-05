@@ -1049,6 +1049,12 @@ textarea::placeholder {
   font-weight: 700;
 }
 
+/* FR-GUI-104: a task worked on without luseen's workflow. */
+.badge.workflow-off {
+  color: var(--progress);
+  background: var(--progress-soft);
+}
+
 .badge.agent {
   color: var(--ai);
   background: var(--ai-soft);
@@ -1645,6 +1651,24 @@ svg.icon {
 
 .next-step code {
   background: var(--surface);
+}
+
+/* FR-GUI-103: the project's workflow is off. */
+.workflow-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-m);
+  align-items: center;
+  padding: var(--space-m) var(--space-3xl);
+  background: var(--progress-soft);
+  color: var(--progress);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-m);
+  line-height: 20px;
+}
+
+.workflow-banner[hidden] {
+  display: none;
 }
 
 /* FR-GUI-052: the Needs you button, and its list. */

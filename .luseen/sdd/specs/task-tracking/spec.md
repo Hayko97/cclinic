@@ -40,6 +40,9 @@ The `product-engineer` skill that plans tasks is in [agent-skills](../agent-skil
 | FR-TASK-028 | `luseen tasks roadmap remove <id>` must delete the roadmap and its milestones, and keep their tasks, which then belong to no milestone. | confirmed | `src/adapters/storage/task-store.ts`, `src/cli/tasks-command.ts`, `src/core/tasks.ts`, `test/integration/tasks.test.ts`, `test/e2e/tasks.test.ts`, `user request` |
 | FR-TASK-029 | `tasks roadmap show` and `tasks roadmap remove` with an ID that isn't a positive integer or doesn't exist must exit 2, name the ID, and change nothing. | confirmed | `src/adapters/storage/task-store.ts`, `src/cli/tasks-command.ts`, `src/core/tasks.ts`, `test/integration/tasks.test.ts`, `test/e2e/tasks.test.ts`, `user request` |
 | FR-TASK-030 | A task must be able to record who added it and why: `addedBy` (`user`, `pm` or `auto-run`), the run ID and the task ID it was added for, both null otherwise, and its role (`developer` or `devops`, default `developer`). These must be saved with the task by automated-mode FR-AUTO-051, shown by `luseen tasks show` and `--json`, and the schema version must go up by one, with older databases upgraded by the first command that writes, as FR-TASK-022 says. | docs-only | `src/adapters/storage/task-store.ts`, `.luseen/sdd/specs/automated-mode/spec.md` FR-AUTO-051, `user request 2026-11-21` |
+| FR-TASK-031 | Each task must have a workflow switch, `workflow`, either `on` or `off`, stored in `tasks.db` with `on` as the default. A database of the previous schema version must be read as having `on` for every task without being changed, and the first command that writes must add the switch, with `on` for every existing task, and raise `PRAGMA user_version` by one (FR-TASK-016, FR-TASK-022). | confirmed | `src/adapters/storage/task-store.ts` `WORKFLOW_COLUMN`, `test/integration/tasks.test.ts`, `user request 2026-12-02`, `.luseen/sdd/specs/mcp-server/spec.md` FR-MCP-079 |
+| FR-TASK-032 | `luseen tasks disable <id>` must set the task's workflow to `off`, and `luseen tasks enable <id>` to `on`, without prompting, and print the new state. Setting the state the task already has must exit 0 and say so. `disable` must exit 2, change nothing and name the change or run, while an open workflow change is linked to the task or a `luseen auto` run is working on it (mcp-server FR-MCP-081). An ID that isn't a positive integer or doesn't exist must exit 2 as FR-TASK-011 says. | confirmed | `src/cli/tasks-command.ts` `switchTask`, `test/integration/tasks.test.ts`, `user request 2026-12-02` |
+| FR-TASK-033 | `luseen tasks add` must accept `--no-workflow`, which saves the task with its workflow `off`. `tasks show`, `tasks list` and `tasks roadmap` must show `workflow off` next to each task whose workflow is off, and their `--json` output must have each task's `workflow`. | confirmed | `src/cli/tasks-command.ts`, `src/core/tasks.ts` `workflowText`, `test/integration/tasks.test.ts`, `user request 2026-12-02` |
 
 ## Edge cases
 
@@ -59,6 +62,8 @@ The `product-engineer` skill that plans tasks is in [agent-skills](../agent-skil
 - Task 2 depends on 1, and the user adds 1 depending on 2: exit 2, it would make a cycle.
 - A version 1 database from an older luseen: read as is, upgraded on the first write.
 - `--json` on Node 22, where `node:sqlite` prints an experimental warning: stdout is still only JSON.
+- `luseen tasks disable 5` for a task that's already `done`: the switch is saved; it only matters if the task is reopened.
+- An older luseen opens a `tasks.db` the newer one upgraded: it exits 1 as FR-TASK-016 says, naming the newer schema version, and leaves the file unchanged.
 
 ## Non-goals
 

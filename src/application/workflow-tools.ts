@@ -23,7 +23,25 @@ import {
   withFiles,
 } from "../core/change-files.js";
 import { LuseenError, UsageError } from "../core/errors.js";
-import { specNameSchema, taskInputSchema, type Task, type TaskInput, type TaskStatus } from "../core/tasks.js";
+import {
+  specNameSchema,
+  taskInputSchema,
+  type Task,
+  type TaskInput,
+  type TaskStatus,
+  type WorkflowSwitch,
+} from "../core/tasks.js";
+import {
+  PROJECT_OFF_MESSAGE,
+  PROJECT_OFF_REFUSAL,
+  switchedText,
+  taskDoneRefusal,
+  taskSwitchRefusal,
+  taskOffMessage,
+  switchTarget,
+  withoutSwitchOffQuestion,
+  type ProjectSettings,
+} from "../core/workflow-switch.js";
 import {
   advanceInputSchema,
   answerChoices,
@@ -69,6 +87,7 @@ import {
   tasksListInputSchema,
   taskToAdd,
   withPending,
+  workflowSwitchInputSchema,
   type AnswerChoice,
   type Approver,
   type AskedGate,
@@ -173,6 +192,12 @@ export interface WorkflowPorts {
   isCardMode(): Promise<boolean>;
   /** FR-MCP-062: the `AskUserQuestion` result with `toolUseId` in a Claude Code transcript, if any. */
   readCardResult(transcriptPath: string, toolUseId: string): Promise<CardResult | undefined>;
+  /** FR-MCP-075: the project's workflow switch. */
+  readSettings(): Promise<ProjectSettings>;
+  /** FR-MCP-075, FR-MCP-078: sets the project's switch. */
+  switchProject(workflow: WorkflowSwitch): Promise<{ readonly isChanged: boolean }>;
+  /** FR-MCP-081: sets a task's switch; a refusal is a UsageError. */
+  switchTask(id: number, workflow: WorkflowSwitch): Promise<{ readonly task: Task; readonly isChanged: boolean }>;
   now(): string;
 }
 
@@ -187,6 +212,20 @@ const CARD_NOT_CONFIRMED =
 const NO_INPUT = advanceInputSchema.pick({});
 /** These settle the open change themselves, which records its files (FR-MCP-064). */
 const SETTLING_TOOLS: readonly string[] = ["workflow_status", "workflow_begin"];
+/** FR-MCP-077: refused while the project's workflow is off. */
+const GATED_TOOLS: readonly string[] = [
+  "workflow_begin",
+  "workflow_advance",
+  "workflow_skip",
+  "workflow_reset",
+  "workflow_resume",
+  "qa_handoff",
+  "qa_report",
+  "review_report",
+  "preview_start",
+];
+const SWITCH_IN_TERMINAL =
+  "Your tool can't ask the user this. Ask them to run `luseen disable` (or `luseen tasks disable <id>` for a task) in their own terminal, or to use the GUI's Workflow switch. Never run it yourself.";
 
 const WORKFLOW_STATUS_TOOL = "workflow_status";
 const WORKFLOW_STATUS_DESCRIPTION =
@@ -341,7 +380,9 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       waiting?.answer !== undefined &&
       waiting.kind === question.kind &&
       waiting.gate === question.gate &&
-      waiting.step === question.step
+      waiting.step === question.step &&
+      // FR-MCP-081: a switch's answer counts only for the project or the task it was asked about.
+      (question.kind !== "switch-off" || waiting.reason === question.reason)
     ) {
       if (waiting.cardAnswer === undefined || waiting.cardAnswer === null)
         return { answer: waiting.answer, notes: waiting.notes };
@@ -575,12 +616,65 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         : reply;
     });
 
+  /** FR-MCP-081: what to reply without asking the user, when turning off can't happen or changes nothing. */
+  const switchOffBlocked = async (taskId: number | undefined): Promise<Reply | undefined> => {
+    if (taskId === undefined) {
+      const settings = await ports.readSettings();
+      if (settings.values === null) return refused(`${settings.problem ?? ""} Nothing was changed.`.trim());
+      if (settings.workflow === "on") return undefined;
+      // A saved question about turning a switch off no longer applies once the project is off.
+      const open = await findOpen();
+      if (open?.pending?.kind === "switch-off") await ports.states.save(withoutSwitchOffQuestion(open));
+      return ok(switchedText("this project", "off", false), { workflow: "off", isChanged: false });
+    }
+    const task = ports.useTasks("read", (tasks) => tasks?.getTask(taskId));
+    if (task === undefined) return refused(`Task ${taskId} doesn't exist.`);
+    const refusal = taskSwitchRefusal(taskId, await findOpen(), await ports.runHoldingTask(taskId));
+    if (refusal !== undefined) return refused(refusal);
+    return task.workflow === "off"
+      ? ok(switchedText(`task ${taskId}`, "off", false), { workflow: "off", isChanged: false, task })
+      : undefined;
+  };
+
+  /**
+   * FR-MCP-081: asks the user before turning a switch off. With a change open and the workflow on, it's that change's
+   * card, saved with its target so an answer counts only for it; otherwise the host asks it directly. True on yes,
+   * false on no, or the reply to give.
+   */
+  const askSwitchOff = async (question: string, taskId: number | undefined): Promise<boolean | Reply> => {
+    const open = await findOpen();
+    const pending = { kind: "switch-off", gate: null, step: null, reason: switchTarget(taskId) } as const;
+    if (open !== undefined && (await ports.readSettings()).workflow === "on") return confirm(open, pending, question);
+    const reply = await ports.askUser({
+      question,
+      answers: CONFIRM_ANSWERS,
+      choices: answerChoices(pending, CONFIRM_ANSWERS),
+      isNotesAsked: false,
+    });
+    if (reply.kind === "answered") return reply.answer === "yes";
+    if (reply.kind === "declined") return refused("The user didn't answer, so nothing changed.");
+    return refused(SWITCH_IN_TERMINAL);
+  };
+
   const toolList: WorkflowTool[] = [
     {
       name: WORKFLOW_STATUS_TOOL,
       description: WORKFLOW_STATUS_DESCRIPTION,
       inputSchema: NO_INPUT,
       run: async () => {
+        const settings = await ports.readSettings();
+        const problem = settings.problem === null ? {} : { settingsProblem: settings.problem };
+        const problemText = settings.problem === null ? "" : `\n${settings.problem} It counts as on.`;
+        if (settings.workflow === "off") {
+          const paused = await findOpen();
+          const pausedText =
+            paused === undefined ? "" : `\nPaused until it's turned back on: ${describeChange(paused)}.`;
+          return ok(`${PROJECT_OFF_MESSAGE}${pausedText}`, {
+            workflow: "off",
+            change: paused === undefined ? null : summarizeState(paused),
+            setup: SETUP_READY,
+          });
+        }
         const state = (await settleOpen())?.state;
         const uncommitted = await uncommittedWork();
         const report =
@@ -599,10 +693,22 @@ export function createWorkflowTools(ports: WorkflowPorts): {
                 },
         };
         const projectSetup = (await ports.projectSetup?.()) ?? null;
-        const setup = { setup: SETUP_READY, ...(projectSetup === null ? {} : { projectSetup }), ...extra };
+        const setup = {
+          workflow: "on",
+          setup: SETUP_READY,
+          ...(projectSetup === null ? {} : { projectSetup }),
+          ...problem,
+          ...extra,
+        };
         if (state === undefined)
-          return ok(`No change is open. Start one with workflow_begin.${report}`, { change: null, ...setup });
-        return ok(`The open change is ${describeChange(state)}.${report}`, { change: summarizeState(state), ...setup });
+          return ok(`No change is open. Start one with workflow_begin.${report}${problemText}`, {
+            change: null,
+            ...setup,
+          });
+        return ok(`The open change is ${describeChange(state)}.${report}${problemText}`, {
+          change: summarizeState(state),
+          ...setup,
+        });
       },
     },
     {
@@ -614,8 +720,9 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         const parsed = beginInputSchema.parse(input);
         if (parsed.taskId !== undefined) {
           const taskId = parsed.taskId;
-          if (ports.useTasks("read", (tasks) => tasks?.getTask(taskId)) === undefined)
-            return refused(`Task ${taskId} doesn't exist.`);
+          const task = ports.useTasks("read", (tasks) => tasks?.getTask(taskId));
+          if (task === undefined) return refused(`Task ${taskId} doesn't exist.`);
+          if (task.workflow === "off") return refused(taskOffMessage(taskId));
         }
         const open = await settleOpen();
         if (open !== undefined) {
@@ -731,15 +838,18 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     },
     {
       name: "task_start",
-      description: "Marks a task in progress, when work on it starts.",
+      description:
+        "Marks a task in progress, when work on it starts. When the task's workflow is off, it says so: do the work directly, then call task_done.",
       inputSchema: taskIdInputSchema,
       run: async (input) => {
         const { id } = taskIdInputSchema.parse(input);
         const runId = await ports.runHoldingTask(id);
         if (runId !== undefined) return refused(`Task ${id} is being worked on by automated run ${runId}.`);
-        return tasksCall(() =>
+        const task = changeTask(() =>
           ports.useTasks("update", (tasks) => requireTasks(tasks, id).setStatus(id, "in-progress")),
         );
+        if (typeof task === "string") return refused(task);
+        return json({ task, ...(task.workflow === "off" ? { message: taskOffMessage(id) } : {}) });
       },
     },
     {
@@ -771,6 +881,51 @@ export function createWorkflowTools(ports: WorkflowPorts): {
             }),
           ),
         );
+      },
+    },
+    {
+      name: "task_done",
+      description:
+        "Marks a task done, only when its workflow or the project's is off. A task with the workflow on is done through its change.",
+      inputSchema: taskIdInputSchema,
+      run: async (input) => {
+        const { id } = taskIdInputSchema.parse(input);
+        if (ports.approverMode !== "user") return refused("task_done isn't available in automated mode.");
+        const task = ports.useTasks("read", (tasks) => tasks?.getTask(id));
+        if (task === undefined) return refused(`Task ${id} doesn't exist.`);
+        const isOff = task.workflow === "off" || (await ports.readSettings()).workflow === "off";
+        if (!isOff || (await findOpen())?.taskId === id) return refused(taskDoneRefusal(id));
+        return tasksCall(() => ports.useTasks("update", (tasks) => requireTasks(tasks, id).setStatus(id, "done")));
+      },
+    },
+    {
+      name: "workflow_switch",
+      description:
+        "Turns luseen's workflow on or off for the project, or for one task with taskId. Turning it off asks the user first. Use only when the user asks.",
+      inputSchema: workflowSwitchInputSchema,
+      run: async (input) => {
+        const { enabled, taskId } = workflowSwitchInputSchema.parse(input);
+        const workflow = enabled ? "on" : "off";
+        const what = taskId === undefined ? "this project" : `task ${taskId}`;
+        if (!enabled) {
+          if (ports.approverMode !== "user") return refused("The workflow can't be turned off in automated mode.");
+          const blocked = await switchOffBlocked(taskId);
+          if (blocked !== undefined) return blocked;
+          const agreed = await askSwitchOff(`Turn luseen's workflow off for ${what}?`, taskId);
+          if (agreed !== true)
+            return agreed === false ? ok(`The user said no, so the workflow stays on for ${what}.`) : agreed;
+        }
+        try {
+          if (taskId === undefined) {
+            const { isChanged } = await ports.switchProject(workflow);
+            return ok(switchedText(what, workflow, isChanged), { workflow, isChanged });
+          }
+          const { task, isChanged } = await ports.switchTask(taskId, workflow);
+          return ok(switchedText(what, workflow, isChanged), { workflow, isChanged, task });
+        } catch (error) {
+          if (error instanceof LuseenError) return refused(error.message);
+          throw error;
+        }
       },
     },
     {
@@ -862,18 +1017,18 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     },
   ];
 
-  const tools = toolList.map((tool) =>
-    SETTLING_TOOLS.includes(tool.name)
-      ? tool
-      : {
-          ...tool,
-          run: async (input: unknown) => {
-            // Recording files is a side job, so it never stops the tool the agent called.
-            await trackOpenFiles().catch(() => undefined);
-            return tool.run(input);
-          },
-        },
-  );
+  const tools = toolList.map((tool) => ({
+    ...tool,
+    run: async (input: unknown) => {
+      // FR-MCP-077, FR-MCP-078: while the workflow is off, no gate moves and no file is recorded.
+      if ((await ports.readSettings()).workflow === "off") {
+        return GATED_TOOLS.includes(tool.name) ? refused(PROJECT_OFF_REFUSAL) : tool.run(input);
+      }
+      // Recording files is a side job, so it never stops the tool the agent called.
+      if (!SETTLING_TOOLS.includes(tool.name)) await trackOpenFiles().catch(() => undefined);
+      return tool.run(input);
+    },
+  }));
   return { tools, resources };
 }
 

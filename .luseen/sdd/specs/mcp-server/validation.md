@@ -46,3 +46,7 @@ Acceptance criteria from the user's point of view.
 | VAL-MCP-040 | FR-MCP-073 | Unfinished work isn't lost | A change I stop before committing leaves its task open on the board |
 | VAL-MCP-041 | FR-MCP-003 | The server is useful before setup | In a folder that isn't set up, the agent learns whether it's empty or has code, and how to set it up in the same conversation |
 | VAL-MCP-042 | FR-MCP-074 | Updating luseen doesn't break a session still running the older version | An older luseen server still reads a change started by the newer one, until the change uses a new field |
+| VAL-MCP-043 | FR-MCP-075, FR-MCP-076, FR-MCP-077 | I can work without luseen's steps when I want to | After I turn the workflow off for the project, the agent just does what I ask, with no spec, QA, review or approval questions, and my tasks and board still work |
+| VAL-MCP-044 | FR-MCP-078 | Pausing doesn't lose work in progress | A change I paused by turning the workflow off carries on from the same step when I turn it back on, and what I edited meanwhile isn't counted as part of it |
+| VAL-MCP-045 | FR-MCP-079, FR-MCP-080 | I can do one small task without the full workflow | A task I turned off is started and finished by the agent with no spec or approval steps, and shows as done |
+| VAL-MCP-046 | FR-MCP-081, FR-MCP-013 | The agent can't skip the workflow behind my back | The agent can't turn the workflow off, or finish a task with the workflow on, unless I agree |

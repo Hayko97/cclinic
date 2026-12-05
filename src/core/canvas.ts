@@ -18,7 +18,7 @@ import {
 import { MS_PER_MINUTE } from "./constants/limits.js";
 import { redact } from "./redaction.js";
 import { runSteps, workflowSteps, type StepsView } from "./task-steps.js";
-import type { RoadmapOverview, Task, TaskRole, TaskStatus } from "./tasks.js";
+import type { RoadmapOverview, Task, TaskRole, TaskStatus, WorkflowSwitch } from "./tasks.js";
 import { answerChoices, isNotesAnswer, isOpenChange, type WorkflowState } from "./workflow.js";
 
 export interface RunSource {
@@ -128,6 +128,8 @@ export interface TaskView {
   readonly steps: StepsView | null;
   /** FR-AUTO-052: `devops` tasks are worked on by the DevOps agent. */
   readonly role: TaskRole;
+  /** FR-GUI-104: whether luseen's workflow applies to the task. */
+  readonly workflow: WorkflowSwitch;
   /** FR-AUTO-051: the failing task the PM added it for in a run, or null. */
   readonly addedForTask: number | null;
   /** FR-GUI-092: its place in the newest run it was in, with its attempts and its question. */
@@ -551,6 +553,7 @@ export function buildCanvas(sources: CanvasSources, now: Date): CanvasView {
       change: change === undefined ? null : changeView(change),
       steps: stepsOf(task.id, sources.runs, change),
       role: task.role,
+      workflow: task.workflow,
       addedForTask: task.addedForTask,
       run,
     };

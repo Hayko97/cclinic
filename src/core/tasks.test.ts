@@ -43,6 +43,7 @@ const task = (id: number, extra: Partial<Task> = {}): Task => ({
   addedInRun: null,
   addedForTask: null,
   role: "developer",
+  workflow: "on",
   ...extra,
 });
 

@@ -168,6 +168,8 @@ describe("luseen mcp in a project that isn't set up", () => {
         "task_start",
         "task_block",
         "task_add",
+        "task_done",
+        "workflow_switch",
         "qa_handoff",
         "qa_report",
         "review_report",

@@ -148,6 +148,22 @@ describe("task steps", () => {
   });
 });
 
+describe("work rounds of a task with the workflow off (automated-mode FR-AUTO-063)", () => {
+  it("work-N rounds are one step, and every round that was followed by another, or ended a failed attempt, failed", () => {
+    const view = runSteps(
+      [session("work-1", 30, 25), session("work-2", 25, 20), session("work-3", 20, 10)],
+      { status: "blocked", attempts: [{ number: 1, failedStep: "work" }] },
+      false,
+    );
+    expect(shape(view.rows).slice(0, 3)).toEqual(["work 1 failed", "work 2 failed", "work 3 failed"]);
+  });
+
+  it("only the last work round of a merged task passed", () => {
+    const view = runSteps([session("work-1", 30, 25), session("work-2", 25, 20)], { status: "done" }, false);
+    expect(shape(view.rows)).toEqual(["work 1 failed", "work 2 passed", "merge - passed"]);
+  });
+});
+
 describe("session activity", () => {
   const live: AgentSession = { ...session("qa-1", 10, null), taskId: 2 };
   const quiet: AgentSession = { ...session("review-1", 10, null), taskId: 3 };

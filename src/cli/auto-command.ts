@@ -50,6 +50,7 @@ import {
 import { AUTO_LIMITS, AUTO_REQUIRED_SKILLS } from "../core/constants/agents.js";
 import { MS_PER_MINUTE } from "../core/constants/limits.js";
 import { SKILL_FILE, SKILL_FOLDERS } from "../core/constants/paths.js";
+import { readProjectSettings } from "../adapters/storage/project-settings.js";
 import { AgentCallError, CancelledError, UncommittedProjectError, UsageError } from "../core/errors.js";
 import { describeProjectCommit } from "../core/project-commit.js";
 import type { Effort, ModelChoice } from "../core/models.js";
@@ -362,6 +363,9 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
   const target = await projectFolder(options.dir);
   const paths = projectPaths(target, undefined);
   await checkNoRunGoing(target);
+  // FR-AUTO-062
+  if ((await readProjectSettings(paths.tool)).workflow === "off")
+    throw new UsageError("luseen's workflow is off for this project, so no run can start. Run luseen enable first.");
   await requireClaudeCli("luseen auto", context);
   requireSkillsInstalled(target);
   const problem = await uncommittedProblem(target, { environment: context.environment });

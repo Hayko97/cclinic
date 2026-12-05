@@ -34,6 +34,7 @@ function task(id: number, milestoneId: number | null, change: Partial<Task> = {}
     addedInRun: null,
     addedForTask: null,
     role: "developer",
+    workflow: "on",
     ...change,
   };
 }
@@ -83,6 +84,7 @@ function run(roadmapId: number, taskIds: number[], sessions: AgentSession[], isL
       reason: null,
       requirementIds: [],
       role: "developer",
+      workflow: "on",
       attempt: 1,
       attempts: [],
       question: null,

@@ -59,6 +59,7 @@ const task = (
   addedInRun: null,
   addedForTask: null,
   role: "developer",
+  workflow: "on",
 });
 
 const run = (taskId: number, dependsOn: number[] = [], status: TaskRun["status"] = "waiting"): TaskRun => ({

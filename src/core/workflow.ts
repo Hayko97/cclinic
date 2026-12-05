@@ -83,6 +83,8 @@ export const reviewReportInputSchema = z.strictObject({ verdict: z.enum(REVIEW_V
 export const taskBlockInputSchema = z.strictObject({ id: taskIdSchema, reason: reasonSchema });
 export const taskIdInputSchema = z.strictObject({ id: taskIdSchema });
 export const tasksListInputSchema = z.strictObject({ includeDone: z.boolean().optional() });
+/** FR-MCP-081: without a task, the project's switch. */
+export const workflowSwitchInputSchema = z.strictObject({ enabled: z.boolean(), taskId: taskIdSchema.optional() });
 export const autoStatusInputSchema = z.strictObject({
   runId: z
     .string()
@@ -92,7 +94,7 @@ export const autoStatusInputSchema = z.strictObject({
 
 const atSchema = z.string();
 const pendingSchema = z.strictObject({
-  kind: z.enum(["gate", "skip", "resume", "end", "end-files"]),
+  kind: z.enum(["gate", "skip", "resume", "end", "end-files", "switch-off"]),
   gate: z.enum(ASKED_GATES as [AskedGate, ...AskedGate[]]).nullable(),
   step: z.enum(SKIPPABLE_STEPS).nullable(),
   reason: z.string().nullable(),
@@ -536,6 +538,10 @@ const ANSWER_LABELS: Readonly<
     },
     no: { label: "Keep it", description: "The new change isn't started." },
   },
+  "switch-off": {
+    yes: { label: "Turn it off", description: "Agents work without luseen's spec, QA, review and approval steps." },
+    no: { label: "Keep it on", description: "Nothing changes." },
+  },
 };
 
 export interface AnswerChoice {
@@ -841,6 +847,7 @@ const CARD_HEADERS: Readonly<Record<AskedGate | QuestionKind, string>> = {
   resume: "Continue?",
   end: "Open change",
   "end-files": "Open change",
+  "switch-off": "Workflow",
 };
 
 /** FR-MCP-059: a question as a card for Claude Code's `AskUserQuestion`. */

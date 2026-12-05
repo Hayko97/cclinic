@@ -225,6 +225,9 @@ describe("QA: card mode detection (FR-MCP-059, FR-MCP-060)", () => {
       documentsFolder: ".luseen/sdd",
       isCardMode,
       readCardResult: () => Promise.resolve(undefined),
+      readSettings: () => Promise.resolve({ workflow: "on" as const, values: {}, problem: null }),
+      switchProject: () => Promise.reject(new Error("Not used")),
+      switchTask: () => Promise.reject(new Error("Not used")),
       now: () => NOW,
     });
     const run = (name: string, input: object) => {

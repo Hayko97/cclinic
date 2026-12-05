@@ -1,4 +1,5 @@
 /** `luseen gui`: the local web GUI for a project (spec: gui). */
+import { readProjectSettings } from "../adapters/storage/project-settings.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -131,6 +132,7 @@ function canvasPorts(
     readTranscriptTail,
     readRunReview: createRunReviewReader(target, { environment }),
     readLimits: () => readPlanLimits(environment),
+    readWorkflow: () => readProjectSettings(projectPaths(target, undefined).tool),
     now: () => new Date(),
     every: repeat,
   };

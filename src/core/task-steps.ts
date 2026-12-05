@@ -25,8 +25,13 @@ export interface StepsView {
 const REVIEW_STEPS: ReadonlySet<string> = new Set(["spec-review", "qa", "review"]);
 /** Steps run again only when a reply wasn't valid, so a later round means this one failed (FR-AUTO-048, FR-AUTO-051). */
 const RERUN_STEPS: ReadonlySet<string> = new Set(["diagnosis", "missing-work"]);
+/**
+ * Work steps run again only when the earlier round didn't finish (FR-AUTO-063), so a later round means this one
+ * failed. Unlike RERUN_STEPS, they are the attempt's work, so its last one still counts in `lastWorkOf`.
+ */
+const RETRIED_WORK_STEPS: ReadonlySet<string> = new Set(["work"]);
 /** A step's round, such as `qa-2`, or a re-run of it, such as `qa-2-rerun-1` (FR-AUTO-023). */
-const ROUND_NAME = /^(spec-review|spec|implement|qa|review|diagnosis|missing-work)-(\d+)(?:-rerun-\d+)?$/;
+const ROUND_NAME = /^(spec-review|spec|implement|work|qa|review|diagnosis|missing-work)-(\d+)(?:-rerun-\d+)?$/;
 
 function parseStepName(name: string): { readonly step: string; readonly round: number | null } {
   const match = ROUND_NAME.exec(name);
@@ -73,7 +78,7 @@ export function runSteps(
             wasRerun ||
             isAttemptFailure ||
             (isLast && task.status === "blocked") ||
-            (RERUN_STEPS.has(step) && hasLaterRound)
+            ((RERUN_STEPS.has(step) || RETRIED_WORK_STEPS.has(step)) && hasLaterRound)
           ? "failed"
           : REVIEW_STEPS.has(step) && hasLaterRound
             ? "sent-back"

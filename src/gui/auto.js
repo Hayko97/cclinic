@@ -1,13 +1,40 @@
 // Run with AI on a roadmap (FR-GUI-027, FR-GUI-028) and Stop (FR-GUI-031): the plan first, then the run as a job.
 // A project that isn't committed is offered Commit the project first (FR-GUI-091).
-import { api, confirmAction, element, JOBS_CHANGED, notify } from "./api.js";
+import { api, confirmAction, element, JOBS_CHANGED, notify, runJob } from "./api.js";
 import { ensureModels, numberOrText } from "./setup.js";
 
 /**
  * `previewed` is the options the shown plan was made from, so the run starts with exactly those. `asking` is the
  * plan request in flight; a change to the form drops it, so an older plan is never shown for newer options.
  */
-const state = { roadmap: undefined, previewed: undefined, asking: undefined, hasCommitted: false };
+const state = { roadmap: undefined, previewed: undefined, asking: undefined, hasCommitted: false, workflow: "on" };
+
+/** FR-GUI-103: why no run can start while the project's workflow is off (automated-mode FR-AUTO-062). */
+const WORKFLOW_OFF_REASON = "The workflow is off for this project. Turn it on to run with AI.";
+
+/** FR-GUI-103: the top bar's switch and the canvas banner follow the project's workflow switch. */
+export function drawWorkflow(workflow) {
+  state.workflow = workflow.state;
+  const input = byId("workflow-switch");
+  if (!input.disabled) input.checked = workflow.state === "on";
+  input.title = workflow.problem ?? "";
+  byId("workflow-banner").hidden = workflow.state === "on";
+}
+
+async function switchWorkflow(isOn) {
+  const input = byId("workflow-switch");
+  input.disabled = true;
+  try {
+    await runJob({ command: isOn ? "enable" : "disable" });
+    state.workflow = isOn ? "on" : "off";
+    notify(`The workflow is ${isOn ? "on" : "off"} for this project.`);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    input.disabled = false;
+    input.checked = state.workflow === "on";
+  }
+}
 
 const byId = (id) => document.getElementById(id);
 
@@ -63,6 +90,10 @@ function showRefusal(error) {
  * `settings`, it continues a stopped run with the settings that run used (FR-GUI-084).
  */
 export async function openAutoDialog(roadmap, settings = undefined) {
+  if (state.workflow === "off") {
+    notify(WORKFLOW_OFF_REASON, true);
+    return;
+  }
   state.roadmap = roadmap;
   state.hasCommitted = false;
   const form = byId("auto-form");
@@ -184,6 +215,8 @@ export async function stopRun(roadmap) {
 }
 
 export function startAuto() {
+  byId("workflow-switch").addEventListener("change", (event) => void switchWorkflow(event.target.checked));
+  byId("workflow-on").addEventListener("click", () => void switchWorkflow(true));
   const form = byId("auto-form");
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -219,6 +252,8 @@ export function runButtons(roadmap, className = "small") {
           className: `${className} primary`,
           "data-action": "run-ai",
           "aria-label": `Run ${roadmap.title} with AI`,
+          disabled: state.workflow === "off",
+          title: state.workflow === "off" ? WORKFLOW_OFF_REASON : undefined,
           onClick: () => void openAutoDialog(roadmap),
         },
         "Run with AI",

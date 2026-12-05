@@ -40,6 +40,7 @@ const STEP_LABELS = {
   spec: "Spec",
   "spec-review": "Spec review",
   implement: "Implement",
+  work: "Work",
   qa: "QA",
   diagnosis: "Diagnosis",
   "missing-work": "PM: missing work",
@@ -64,7 +65,13 @@ const STEP_STATUS_LABELS = {
  * being written, kept across redraws.
  */
 /** FR-GUI-092: the step an attempt failed at, and a diagnosis's cause, in words. */
-const FAILED_STEP_LABELS = { "spec-review": "spec review", qa: "QA", review: "PM review", merge: "merge" };
+const FAILED_STEP_LABELS = {
+  "spec-review": "spec review",
+  qa: "QA",
+  review: "PM review",
+  merge: "merge",
+  work: "work",
+};
 const CAUSE_LABELS = {
   environment: "Environment",
   permissions: "Permissions",
@@ -328,6 +335,28 @@ function renderChange(change) {
       ? [element("p", { className: "muted" }, "This change is gone.")]
       : [waiting(change), changeDetails(change)].filter((node) => node !== null)),
   );
+}
+
+/** FR-GUI-104: the task's workflow switch; a refusal is shown, and the switch follows the saved state. */
+function workflowSwitch(task) {
+  const input = element("input", {
+    type: "checkbox",
+    role: "switch",
+    checked: task.workflow !== "off",
+    "data-focus": "task-workflow",
+    onChange: async () => {
+      input.disabled = true;
+      const workflow = input.checked ? "on" : "off";
+      const result = await runAndReport(
+        { command: input.checked ? "tasks-enable" : "tasks-disable", id: task.id },
+        `The workflow is ${workflow} for task #${task.id}.`,
+      );
+      // A refused switch goes back to the task's saved state.
+      if (!result.isDone) input.checked = !input.checked;
+      input.disabled = false;
+    },
+  });
+  return element("label", { className: "switch" }, input, " Workflow");
 }
 
 function taskActions(task) {
@@ -1123,6 +1152,7 @@ function renderTask(task) {
     waiting(task.change),
     runQuestion(task),
     taskActions(task),
+    workflowSwitch(task),
     runSection(task),
     attempts(task),
     steps(task),
@@ -1178,6 +1208,8 @@ export function startAddTask() {
       ...(text("description") === "" ? {} : { description: text("description") }),
       ...(text("spec") === "" ? {} : { spec: text("spec") }),
       dependsOn,
+      // FR-GUI-105
+      workflow: data.get("workflow") !== null,
     };
     // One add at a time: a second click while it runs would add the task twice.
     const submit = form.querySelector('button[type="submit"]');

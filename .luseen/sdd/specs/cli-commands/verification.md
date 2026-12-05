@@ -84,3 +84,6 @@ Test cases for automation testers. Start each automated test's name with its `TC
 | TC-CLI-085 | FR-CLI-040 | e2e | An empty folder | Run `luseen --dry-run --json` | Exit 0; the JSON has `"empty": true` and 0 files; nothing is written |
 | TC-CLI-086 | FR-CLI-040 | integration | An empty folder in a fake TTY | Run `luseen` and answer no; then run it again and answer yes | No creates nothing and exits 0; yes starts a new-project session at `brief` |
 | TC-CLI-087 | FR-CLI-001 | e2e | — | Run `luseen help` | It lists `install` and `uninstall` with the other commands |
+| TC-CLI-088 | FR-CLI-041 | e2e | A set-up project with no `.luseen/settings.json` | Run `luseen disable`, `luseen disable`, `luseen enable --json` | Each exits 0 with no prompt; the first prints `off`, the second says it's already off, the third prints one JSON document with the state `on`; the file ends with `"workflow": "on"` |
+| TC-CLI-089 | FR-CLI-041 | e2e | A folder with no `.luseen/sdd`; and a set-up project whose `.luseen/settings.json` is `not json` | Run `luseen disable` in each | The first exits 2 saying to set luseen up; the second exits 1 naming the file, which is unchanged |
+| TC-CLI-090 | FR-CLI-042 | e2e | A workflow change open at `implement` | Run `luseen disable` | Exits 0, and the output names the change and `implement` as paused until the workflow is turned back on |

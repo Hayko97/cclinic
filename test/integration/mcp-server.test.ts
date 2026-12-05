@@ -138,7 +138,7 @@ function statusOf(root: string, id: number): string | undefined {
 }
 
 describe("tools and resources", () => {
-  it("TC-MCP-010, TC-MCP-073: offers exactly the 22 tools and 3 resources, and reads a spec", async () => {
+  it("TC-MCP-010, TC-MCP-073: offers exactly the 24 tools and 3 resources, and reads a spec", async () => {
     const { client } = await connect(makeProject());
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
@@ -155,6 +155,8 @@ describe("tools and resources", () => {
         "task_start",
         "task_block",
         "task_add",
+        "task_done",
+        "workflow_switch",
         "qa_handoff",
         "qa_report",
         "review_report",
@@ -318,9 +320,11 @@ describe("steps and gates", () => {
     const root = makeProject([[]]);
     const { client, call } = await connect(root, ["approve", "approve"]);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names.filter((name) => /done/.test(name))).toEqual([]);
+    // FR-MCP-080: task_done is the one exception, and it refuses a task whose workflow is on.
+    expect(names.filter((name) => /done/.test(name))).toEqual(["task_done"]);
     await driveTo(call, "approval", 1);
     await call("task_start", { id: 1 });
+    expect(await call("task_done", { id: 1 })).toMatchObject({ isError: true });
     expect(statusOf(root, 1)).toBe("in-progress");
     await call("workflow_advance", { to: "commit" });
     expect(statusOf(root, 1)).toBe("done");
@@ -1327,6 +1331,9 @@ describe("an open change and Git", () => {
       documentsFolder: ".luseen/sdd",
       isCardMode: () => Promise.resolve(false),
       readCardResult: () => Promise.resolve(undefined),
+      readSettings: () => Promise.resolve({ workflow: "on" as const, values: {}, problem: null }),
+      switchProject: () => Promise.reject(new Error("Not used")),
+      switchTask: () => Promise.reject(new Error("Not used")),
       now: () => "2026-11-21T09:00:00.000Z",
     });
     const begin = tools.find((tool) => tool.name === "workflow_begin");

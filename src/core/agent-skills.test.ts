@@ -1100,3 +1100,20 @@ describe("approved work as tasks (FR-INSTR-047)", () => {
     expect(block).toContain("which you don't save again or raise at the open-task check");
   });
 });
+
+describe("the workflow switch (FR-INSTR-048, FR-INSTR-049)", () => {
+  it("TC-INSTR-080: the workflow says what to do when the project's or a task's workflow is off", () => {
+    const block = renderAgentsBlock(".luseen/sdd");
+    expect(block).toContain("If `workflow_status` reports the project's workflow off");
+    expect(block).toContain('`.luseen/settings.json` has `"workflow": "off"`');
+    expect(block).toContain("skip this whole lifecycle, including the open-task check");
+    expect(block).toContain('`luseen tasks show <id> --json` has `"workflow": "off"`');
+    expect(block).toContain("then mark it done with `task_done`, or `luseen tasks done <id>` without the tools");
+  });
+
+  it("TC-INSTR-081: the workflow says never to turn the workflow off unless the user asks", () => {
+    expect(renderAgentsBlock(".luseen/sdd")).toContain(
+      "Never turn the workflow off, for the project or a task, unless the user asks you to.",
+    );
+  });
+});

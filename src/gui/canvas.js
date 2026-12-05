@@ -13,7 +13,7 @@ import {
   STATUS_LABELS,
   timer,
 } from "./api.js";
-import { runButtons } from "./auto.js";
+import { drawWorkflow, runButtons } from "./auto.js";
 import { branchLine, isReadyToReview } from "./review.js";
 
 const ZOOM = { min: 0.25, max: 2, step: 1.2, wheelStep: 1.1 };
@@ -183,6 +183,7 @@ function taskCard(task) {
       badge(STATUS_LABELS[task.status] ?? task.status, `status status-${task.status}`),
       task.mode === null ? null : badge(MODE_LABELS[task.mode], `mode mode-${task.mode}`),
       task.needsYou ? badge("Needs you", "needs-you") : null,
+      task.workflow === "off" ? badge("Workflow off", "workflow-off") : null,
     ),
     element("div", { className: "card-title" }, task.title),
     // FR-GUI-092: a task that needs the user shows its question in place of its description.
@@ -641,6 +642,8 @@ function receive(payload) {
   state.foldLines = payload.foldLines;
   state.frameWidths = payload.frameWidths;
   if (state.selected !== undefined && taskById(state.selected) === undefined) state.selected = undefined;
+  // Before drawing, so Run with AI is drawn for the workflow as it is now (FR-GUI-103).
+  drawWorkflow(payload.workflow);
   draw();
   // The banner and filters follow the canvas first, so the first Fit uses the canvas's final size.
   listeners.change(payload.canvas, payload);

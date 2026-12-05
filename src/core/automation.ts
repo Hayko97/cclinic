@@ -53,7 +53,7 @@ export const DIAGNOSIS_CAUSES = [
 export type DiagnosisCause = (typeof DIAGNOSIS_CAUSES)[number];
 
 /** The step an attempt failed at (FR-AUTO-047). */
-export type FailedStep = "spec-review" | "qa" | "review" | "merge";
+export type FailedStep = "spec-review" | "qa" | "review" | "merge" | "work";
 
 export const diagnosisSchema = z.object({
   cause: z.enum(DIAGNOSIS_CAUSES),
@@ -122,11 +122,13 @@ export interface TaskRun {
   readonly addedForTask: number | null;
   /** FR-AUTO-060: the attempt after which the task got a new set of attempts. Missing means none. */
   readonly retriedAfter?: number;
+  /** FR-AUTO-063: the task's workflow is off, so it runs without spec review, QA or reviews. Missing means on. */
+  readonly isWorkflowOff?: boolean;
 }
 
 /** A task's place in a run, before any attempt. */
 export function newTaskRun(
-  task: Pick<Task, "id" | "title" | "dependsOn" | "role">,
+  task: Pick<Task, "id" | "title" | "dependsOn" | "role"> & { readonly workflow?: Task["workflow"] },
   status: TaskRunStatus,
   reason: string | null,
   addedForTask: number | null = null,
@@ -148,6 +150,7 @@ export function newTaskRun(
     answers: [],
     waitingFor: null,
     addedForTask,
+    ...(task.workflow === "off" ? { isWorkflowOff: true } : {}),
   };
 }
 
@@ -601,11 +604,13 @@ export function canAddTaskFor(taskId: number, runs: readonly TaskRun[]): boolean
 }
 
 export function commitMessage(
-  task: Pick<Task, "id" | "title">,
+  task: Pick<Task, "id" | "title"> & { readonly workflow?: Task["workflow"] },
   requirementIds: readonly string[],
   isWip: boolean,
 ): string {
   const subject = `#${task.id} ${task.title}${isWip ? ` (${WIP_COMMIT_MARKER})` : ""}`;
+  // FR-AUTO-063: a task with the workflow off has no spec, so no requirement IDs.
+  if (!isWip && task.workflow === "off") return subject;
   const body = isWip
     ? `${WIP_COMMIT_MARKER}: unfinished work from luseen automated mode, not approved.`
     : `Requirements: ${requirementIds.length === 0 ? "none reported" : requirementIds.join(", ")}`;
@@ -622,6 +627,12 @@ export const specReviewSchema = z.object({
   feedback: z.string(),
 });
 export type SpecReview = z.infer<typeof specReviewSchema>;
+
+/** FR-AUTO-063: the developer's reply for a task whose workflow is off. */
+export const directWorkSchema = z.object({
+  result: z.enum(["done", "stuck"]),
+  summary: z.string(),
+});
 
 export const qaResultSchema = z.object({
   result: z.enum(["pass", "fail"]),
@@ -706,6 +717,7 @@ Follow the project's AGENTS.md lifecycle and skills, except:
 - Work only inside the current folder.`;
 
 export type DeveloperStage =
+  | { readonly kind: "direct"; readonly feedback: string | null }
   | { readonly kind: "spec"; readonly feedback: string | null }
   | { readonly kind: "implement" }
   | { readonly kind: "fix-qa"; readonly qa: QaResult }
@@ -713,6 +725,13 @@ export type DeveloperStage =
 
 function stageInstructions(stage: DeveloperStage): string {
   switch (stage.kind) {
+    case "direct":
+      return [
+        "## Stage: work without the workflow",
+        "The workflow is off for this task: don't write or refine a spec, and don't run QA, reviews or approvals. Do the task's work in this folder, using the write-code skill for all code, and run the project's checks.",
+        'Reply with JSON: { "result": "done" when the work is finished and the checks pass, or "stuck", and a "summary" }.',
+        ...(stage.feedback === null ? [] : ["", "The previous round didn't finish the work:", stage.feedback]),
+      ].join("\n");
     case "spec":
       return [
         "## Stage: spec",
@@ -1158,8 +1177,9 @@ function attemptsSection(state: RunState): string[] {
 }
 
 function resultText(run: TaskRun): string {
-  if (run.addedForTask === null) return run.status;
-  return `${run.status}, added by the PM for #${run.addedForTask}`;
+  const status = run.isWorkflowOff === true ? `${run.status}, workflow off` : run.status;
+  if (run.addedForTask === null) return status;
+  return `${status}, added by the PM for #${run.addedForTask}`;
 }
 
 /** FR-AUTO-028 */
@@ -1263,7 +1283,9 @@ export function renderPlan(input: {
         ]),
     "",
     "Tasks in run order:",
-    ...input.runnable.map((task) => `  #${task.id} ${task.title}${needs(task)}`),
+    ...input.runnable.map(
+      (task) => `  #${task.id} ${task.title}${needs(task)}${task.workflow === "off" ? " (workflow off)" : ""}`,
+    ),
     ...(input.blockedBefore.size === 0
       ? []
       : ["", "Won't run:", ...[...input.blockedBefore].map(([id, reason]) => `  #${id}: ${reason}`)]),

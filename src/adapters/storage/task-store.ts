@@ -14,15 +14,20 @@ import {
   type TaskInput,
   type TaskOrigin,
   type TaskStatus,
+  type WorkflowSwitch,
 } from "../../core/tasks.js";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
+/** The last version without who added each task (FR-TASK-030). */
+const VERSION_WITHOUT_ORIGIN = 2;
 
 /** FR-TASK-030: who added a task, and its role. Version 3 added them to version 2's tasks table. */
 const ORIGIN_COLUMNS = `added_by TEXT NOT NULL DEFAULT 'user' CHECK (added_by IN ('user', 'pm', 'auto-run')),
   added_in_run TEXT,
   added_for_task INTEGER,
   role TEXT NOT NULL DEFAULT 'developer' CHECK (role IN ('developer', 'devops'))`;
+/** FR-TASK-031: whether luseen's workflow applies to the task. Version 4 added it. */
+const WORKFLOW_COLUMN = "workflow TEXT NOT NULL DEFAULT 'on' CHECK (workflow IN ('on', 'off'))";
 
 const SCHEMA = `
 CREATE TABLE roadmaps (
@@ -48,7 +53,8 @@ CREATE TABLE tasks (
   status TEXT NOT NULL CHECK (status IN ('open', 'in-progress', 'done', 'blocked')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  ${ORIGIN_COLUMNS}
+  ${ORIGIN_COLUMNS},
+  ${WORKFLOW_COLUMN}
 );
 CREATE TABLE task_dependencies (
   task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -60,7 +66,7 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 
 const TASK_COLUMNS = `t.id, t.title, t.description, t.status, t.milestone_id AS milestoneId, t.spec,
   t.created_at AS createdAt, t.updated_at AS updatedAt, t.added_by AS addedBy, t.added_in_run AS addedInRun,
-  t.added_for_task AS addedForTask, t.role`;
+  t.added_for_task AS addedForTask, t.role, t.workflow`;
 const MILESTONE_COLUMNS = "id, roadmap_id AS roadmapId, title, goal, position, created_at AS createdAt";
 const ROADMAP_COLUMNS = "id, title, goal, created_at AS createdAt";
 /** Roadmap order: roadmaps by ID, milestones by position, then tasks with no milestone, then by ID (FR-TASK-007). */
@@ -84,6 +90,8 @@ export interface TaskStore {
   removeDependency(taskId: number, dependsOnId: number): Task;
   savePlan(plan: RoadmapPlan): SavedPlan;
   setStatus(id: number, status: TaskStatus): Task;
+  /** FR-TASK-032 */
+  setWorkflow(id: number, workflow: WorkflowSwitch): Task;
   /** mcp-server FR-MCP-071: an approved spec change refines its task's description and spec. */
   refineTask(id: number, refined: { readonly description: string; readonly spec: string }): Task;
   removeTask(id: number): void;
@@ -150,26 +158,28 @@ function upgradeInPlace(database: DatabaseSync): void {
   }
 }
 
-/** FR-TASK-030: version 2 tasks get the origin columns, with their defaults. */
-function upgradeVersion2(database: DatabaseSync): void {
+/** Version 2 tasks get the origin columns (FR-TASK-030), and older tasks the workflow switch (FR-TASK-031). */
+function upgradeColumns(database: DatabaseSync, version: number): void {
   inTransaction(database, () => {
-    for (const column of ORIGIN_COLUMNS.split(",\n")) database.exec(`ALTER TABLE tasks ADD COLUMN ${column.trim()}`);
+    const columns = [...(version === VERSION_WITHOUT_ORIGIN ? ORIGIN_COLUMNS.split(",\n") : []), WORKFLOW_COLUMN];
+    for (const column of columns) database.exec(`ALTER TABLE tasks ADD COLUMN ${column.trim()}`);
     database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   });
 }
 
-/** Copies version 2 rows into the current tables, whose new columns take their defaults. */
-function copyVersion2(database: DatabaseSync, from: string): void {
+/** Copies version 2 or 3 rows into the current tables, whose new columns take their defaults. */
+function copyOlderTables(database: DatabaseSync, from: string, version: number): void {
   database.exec(`INSERT INTO roadmaps SELECT id, title, goal, created_at FROM ${from}.roadmaps`);
   database.exec(
     `INSERT INTO milestones SELECT id, roadmap_id, title, goal, position, created_at FROM ${from}.milestones`,
   );
-  database.exec(`INSERT INTO tasks (id, milestone_id, title, description, spec, status, created_at, updated_at)
-    SELECT id, milestone_id, title, description, spec, status, created_at, updated_at FROM ${from}.tasks`);
+  const origin = version === VERSION_WITHOUT_ORIGIN ? "" : ", added_by, added_in_run, added_for_task, role";
+  database.exec(`INSERT INTO tasks (id, milestone_id, title, description, spec, status, created_at, updated_at${origin})
+    SELECT id, milestone_id, title, description, spec, status, created_at, updated_at${origin} FROM ${from}.tasks`);
   database.exec(`INSERT INTO task_dependencies SELECT task_id, depends_on_id FROM ${from}.task_dependencies`);
 }
 
-/** Reads an older file through a current copy in memory, so the file isn't changed (FR-TASK-022, FR-TASK-030). */
+/** Reads an older file through a current copy in memory, so the file isn't changed (FR-TASK-022, FR-TASK-030, 031). */
 function readOlderVersion(file: string, database: DatabaseSync, version: number): DatabaseSync {
   database.close();
   const memory = new DatabaseSync(":memory:");
@@ -177,7 +187,7 @@ function readOlderVersion(file: string, database: DatabaseSync, version: number)
   memory.prepare("ATTACH DATABASE ? AS old").run(file);
   if (version === 1)
     copyVersion1(memory, { milestones: "old.milestones", tasks: "old.tasks" }, new Date().toISOString());
-  else copyVersion2(memory, "old");
+  else copyOlderTables(memory, "old", version);
   memory.exec("DETACH DATABASE old");
   return memory;
 }
@@ -214,7 +224,7 @@ export function openTaskStore(toolFolder: string, mode: OpenMode): TaskStore | u
   } else if (version < SCHEMA_VERSION) {
     if (mode === "read") return createStore(readOlderVersion(file, database, version));
     if (version === 1) upgradeInPlace(database);
-    else upgradeVersion2(database);
+    else upgradeColumns(database, version);
   }
   return createStore(database);
 }
@@ -293,13 +303,14 @@ function createStore(database: DatabaseSync): TaskStore {
     spec?: string | null | undefined;
     milestoneId?: number | undefined;
     origin?: TaskOrigin | undefined;
+    workflow?: WorkflowSwitch | undefined;
   }): number => {
     const time = now();
     const { origin } = input;
     const { lastInsertRowid } = database
       .prepare(
         `INSERT INTO tasks (title, description, milestone_id, spec, status, created_at, updated_at, added_by, added_in_run,
-           added_for_task, role) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+           added_for_task, role, workflow) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.title,
@@ -312,6 +323,7 @@ function createStore(database: DatabaseSync): TaskStore {
         origin?.addedInRun ?? null,
         origin?.addedForTask ?? null,
         origin?.role ?? "developer",
+        input.workflow ?? "on",
       );
     return Number(lastInsertRowid);
   };
@@ -416,6 +428,12 @@ function createStore(database: DatabaseSync): TaskStore {
     setStatus: (id, status) => {
       requireTask(id);
       database.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, now(), id);
+      return requireTask(id);
+    },
+
+    setWorkflow: (id, workflow) => {
+      requireTask(id);
+      database.prepare("UPDATE tasks SET workflow = ?, updated_at = ? WHERE id = ?").run(workflow, now(), id);
       return requireTask(id);
     },
 

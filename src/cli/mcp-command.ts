@@ -20,6 +20,8 @@ import { findRunHoldingTask, readRunState } from "../adapters/storage/run-store.
 import { readEnvironmentFile } from "../adapters/storage/environment-store.js";
 import { openTaskStore, type OpenMode, type TaskStore } from "../adapters/storage/task-store.js";
 import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
+import { readProjectSettings } from "../adapters/storage/project-settings.js";
+import { switchProject } from "./workflow-switch-command.js";
 import { createPlanTools } from "../application/plan-tools.js";
 import { approveProposal, cancelSession, releaseSessionHold } from "../application/planning-session.js";
 import {
@@ -85,7 +87,7 @@ import type { CommandContext } from "./command-context.js";
 import { askText, chooseFrom, isInteractive } from "./menus.js";
 import { decisionPorts, documentPaths, planStoreFor } from "./planning-ports.js";
 import { isProcessRunning } from "../adapters/storage/file-lock.js";
-import { projectFolder, readOverview } from "./tasks-command.js";
+import { projectFolder, readOverview, switchTask } from "./tasks-command.js";
 
 const runFile = promisify(execFile);
 
@@ -370,6 +372,9 @@ function addProjectTools(
       readTranscriptLines(transcriptPath)
         .then(({ lines }) => findCardResult(lines, toolUseId))
         .catch(() => undefined),
+    readSettings: () => readProjectSettings(paths.tool),
+    switchProject: (workflow) => switchProject(target, workflow, git),
+    switchTask: (id, workflow) => switchTask(target, id, workflow),
     now: () => new Date().toISOString(),
   });
   const all = [
@@ -481,6 +486,9 @@ async function linkFromHook(stdin: Readable, environment: NodeJS.ProcessEnv, sig
   if (!input.success) return;
   const project = hookProject(input.data.cwd, environment);
   if (project === undefined) return;
+  // FR-MCP-078: while the workflow is off, no change records anything; planning sessions are linked as before.
+  const isOff = (await readProjectSettings(path.join(project, TOOL_FOLDER_NAME))).workflow === "off";
+  if (isOff && !isPlanToolCall(input.data.tool_name)) return;
   if (input.data.tool_name === ASK_USER_QUESTION_TOOL) {
     await recordFromCard(project, input.data, signal);
     return;

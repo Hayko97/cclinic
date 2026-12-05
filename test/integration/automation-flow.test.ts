@@ -207,6 +207,7 @@ function task(id: number, dependsOn: number[] = [], status: TaskStatus = "open")
     addedInRun: null,
     addedForTask: null,
     role: "developer",
+    workflow: "on",
   };
 }
 

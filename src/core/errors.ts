@@ -87,6 +87,9 @@ export class ClaudeCommandError extends LuseenError {}
 /** The task database can't be used. It's expected, so it's reported without "unexpected" (FR-TASK-016). */
 export class TaskDatabaseError extends LuseenError {}
 
+/** mcp-server FR-MCP-075: `.luseen/settings.json` can't be read, so the workflow switch isn't changed. Exits 1. */
+export class SettingsFileError extends LuseenError {}
+
 export const EXIT_CODES = {
   success: 0,
   internal: 1,

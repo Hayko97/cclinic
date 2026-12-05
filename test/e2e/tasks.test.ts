@@ -91,6 +91,7 @@ describe("tasks commands", () => {
         "addedInRun",
         "addedForTask",
         "role",
+        "workflow",
       ].sort(),
     );
     expect(task).toMatchObject({ id: 2, title: "Lock", description: "After 5", milestoneId: null, spec: "auth" });
