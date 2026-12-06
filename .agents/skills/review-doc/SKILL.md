@@ -3,7 +3,7 @@ name: review-doc
 description: "Writes a simple, visual review doc for a spec change, with diagrams, screenshots and mockups of how the project will work and look after it. Use when the user chooses review-doc while reviewing a spec, or asks to see what a spec change will look like before approving it."
 metadata:
   generated-by: luseen
-  content-hash: "e2aa30ff9ed71b26f687565042b09dba941dcf14937f2ed041502f5009060038"
+  content-hash: "55fbf8105197e123af05c4e64e51a6e713d4532eac430cba3190d0dd99851c25"
 ---
 
 # Write a review doc for a spec change
@@ -16,6 +16,10 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 - **Never present a mockup as real.** Caption every image of the behaviour after the change with "Mockup, not built yet".
 - **Never invent behaviour.** Show only what the spec says. If the spec doesn't say, list it under open questions.
 - **Keep it simple.** Short sentences, small diagrams, and one idea per image.
+
+## Asking the user
+
+Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text. With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own. Without a question tool, list the options in your text.
 
 ## Steps
 
@@ -33,7 +37,7 @@ Help the user decide whether to approve a spec change, by showing in one simple 
 
    Link images with relative paths, such as `![Mockup, not built yet: the new menu](images/after-1.svg)`.
 6. **Check it.** Every changed requirement appears, every Mermaid block is valid, every image link works, and every after image says it's a mockup.
-7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose:
+7. **Ask for review, and stop.** Give the user the doc's path, and ask them to review it and choose on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged):
    - **`approve`:** the spec is ready to implement.
    - **`refine`:** refine the spec with the changes they ask for, and review it again.
 

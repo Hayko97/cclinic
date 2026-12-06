@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "luseen": {
+      "command": "npx",
+      "args": [
+        "luseen",
+        "mcp"
+      ]
+    }
+  }
+}

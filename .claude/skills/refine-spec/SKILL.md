@@ -3,12 +3,16 @@ name: refine-spec
 description: "Improves an existing spec: fixes vague or untestable requirements, fills coverage gaps, updates it to match the code, and resolves open questions. Use when the user asks to review, refine, update or tighten a spec, or when code and spec have drifted apart."
 metadata:
   generated-by: luseen
-  content-hash: "7103237278ce8a24e470efb5fbb95432f7a59d5eab17a98705c554da2f0e1e92"
+  content-hash: "c0924431270f4566bece2440b58cd77766d72ec53ce4a04ea13490228d8ac1f9"
 ---
 
 # Refine a spec
 
 Make an existing spec more accurate and testable, without changing what the project intends unless the user agrees.
+
+## Asking the user
+
+Ask every question that has options as a question card, with your tool's question tool, such as `AskUserQuestion`: a short header, the question, and 2 to 4 options that each say what happens next. If you recommend one, put it first and mark it. Put what the user is deciding just before the card, in your text. With the luseen MCP tools, the spec options, the implementation approval and the commit are asked only by `workflow_advance`: show its card unchanged, and don't ask them with a card of your own. Without a question tool, list the options in your text.
 
 ## Steps
 
@@ -24,7 +28,7 @@ Make an existing spec more accurate and testable, without changing what the proj
 4. **Separate what you can fix from what the user must decide.** Fix wording, coverage, evidence and status yourself. Anything that changes intended behaviour is the user's decision, so ask. If they can't answer now, record an open question.
 5. **Make the changes,** keeping IDs stable. When a requirement is removed, delete it and don't reuse its ID. When one is split, keep the ID for the closest match, and give the rest new numbers.
 6. **Remove resolved items** from `open-questions.md`, and reflect the answers in the spec.
-7. **Ask for review, and stop.** Report what changed and why, what you asked, and what's still open. Then offer the user three options, and stop until they choose one:
+7. **Ask for review, and stop.** Report what changed and why, what you asked, and what's still open. Then offer the user three options on a card (with the luseen MCP tools, `workflow_advance`'s card, shown unchanged), and stop until they choose one:
    - **`approve`:** the spec is ready to implement.
    - **`refine`:** refine the spec with the changes they ask for, and ask again.
    - **`review-doc`:** use the `review-doc` skill to write a visual doc of how the project will work and look after the change.
