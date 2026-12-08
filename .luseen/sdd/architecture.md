@@ -16,7 +16,7 @@
 - discover -> extract -> redact -> chunk -> summarise modules (LLM) -> combine (LLM) -> generate specs (LLM) -> render -> validate -> atomically write .luseen/sdd
 - Cache in .luseen/cache, rejected drafts in .luseen/failed, lock in .luseen/.lock
 - Git history (14 days, messages and paths) feeds combine and spec stages
-- Skills and AGENTS.md/CLAUDE.md installed after generation
+- After confirmation: skills, agents and the Claude Code toolkit are installed first (claude-toolkit FR-TOOL-010), then specs are generated, then AGENTS.md/CLAUDE.md sections, the luseen MCP entry and hook are written
 
 ## External systems
 
