@@ -98,3 +98,12 @@
 | mcp-server: TC-MCP-004 still says a Git repository with no `.luseen/sdd` offers "only `workflow_status`", but FR-MCP-003 now offers the tools of onboarding FR-ONB-021, which include the planning tools when the repository is empty (only `.git`). Should TC-MCP-004's Given say the repository has code? | `.luseen/sdd/specs/mcp-server/verification.md` TC-MCP-004, `.luseen/sdd/specs/mcp-server/spec.md` FR-MCP-003, QA run 2 2026-11-28 |
 | While the project's workflow is off, should `luseen auto` refuse to start (FR-AUTO-062, chosen for now), or run every task as if its workflow were off? | `user request 2026-12-02`, `.luseen/sdd/specs/automated-mode/spec.md` FR-AUTO-062 |
 | Should `.luseen/settings.json` be committed, so the whole team shares the switch (assumed), or kept local and added to `.gitignore`? | `user request 2026-12-02`, `.luseen/sdd/specs/mcp-server/spec.md` FR-MCP-075 |
+
+## project-update
+
+- **Other package managers:** luseen installed with pnpm, yarn, Homebrew or Volta. Should the update detect the manager and use its command, or only print it? For now, it's treated as a failed install, and the manual command is printed (FR-UPD-008).
+- **Specs for uncovered code:** should the update offer to create specs for changed files that no spec covers, or keep only listing them for `create-spec`? It lists them for now.
+- **Approval of refined specs:** with luseen's workflow on, should spec changes made by `luseen update` go through the spec gate as a change, or is the user's review of the uncommitted files enough?
+- **Evidence matching:** a spec that cites a folder (`src/widgets/`) or a symbol and not a file path. Should a folder citation count for every file under it?
+- **Toolkit dependency:** the toolkit part of step 2 (FR-UPD-013) needs claude-toolkit built first. Should project-update be built after it, or should FR-UPD-013 ship later?
+- **Version-check cache:** is 24 hours right for `workflow_status` (FR-UPD-025), and where exactly in the user config folder?

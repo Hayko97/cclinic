@@ -81,7 +81,7 @@ Provide the luseen command-line interface with commands, options, limits, confir
 - API keys as CLI options.
 - Per-project config or profiles.
 - Shell completions.
-- Self-update.
+- Self-update outside `luseen update` ([project-update](../project-update/spec.md)).
 - Renaming git branches from earlier auto runs (`cclinic/auto/...`); they stay as they are.
 - A `cclinic` binary or npm alias inside the `luseen` package.
 - Analytics or telemetry.
