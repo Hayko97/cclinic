@@ -10,7 +10,7 @@ import { readFileAtCommit } from "../../src/adapters/git/git-repository.js";
 import { createProjectServer } from "../../src/cli/mcp-command.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import { beginChange, gateQuestion, stateKey } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const SPEC = "user-login";
 const SPEC_PATH = `.luseen/sdd/specs/${SPEC}/spec.md`;
@@ -63,6 +63,7 @@ async function connect(root: string, answers: string[]) {
   const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
   const asked: { message: string; schema: unknown }[] = [];
   client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     if (!("requestedSchema" in request.params)) throw new Error("Expected a form question");
     asked.push({ message: request.params.message, schema: request.params.requestedSchema });
     const answer = answers.shift();

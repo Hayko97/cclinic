@@ -738,6 +738,7 @@ export async function runAutomation(input: AutomationInput, ports: AutomationPor
     addedForTask: null,
     role: "developer",
     workflow: "on",
+    qa: "ask",
   });
 
   const setEarlierRun = (runId: string, change: Partial<EarlierRunResult>): void => {

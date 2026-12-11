@@ -1049,8 +1049,9 @@ textarea::placeholder {
   font-weight: 700;
 }
 
-/* FR-GUI-104: a task worked on without luseen's workflow. */
-.badge.workflow-off {
+/* FR-GUI-104, FR-GUI-112: a task worked on without luseen's workflow, or without automated QA. */
+.badge.workflow-off,
+.badge.qa-off {
   color: var(--progress);
   background: var(--progress-soft);
 }
@@ -1613,6 +1614,19 @@ svg.icon {
   height: auto;
   margin: 0;
   accent-color: var(--accent);
+}
+
+/* FR-GUI-112: a task's automated QA switch, next to its Workflow switch. */
+.qa-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s);
+  font-size: var(--text-m);
+  color: var(--text-2);
+}
+
+.qa-choice select {
+  width: auto;
 }
 
 .card.is-match {

@@ -206,7 +206,7 @@ describe("task store", () => {
     created(root).close();
     const file = tasksDatabaseFile(tool(root));
     const database = new DatabaseSync(file);
-    database.exec("PRAGMA user_version = 5");
+    database.exec("PRAGMA user_version = 6");
     database.close();
     const before = readFileSync(file);
     for (const mode of ["read", "update", "create"] as const) {
@@ -509,7 +509,7 @@ describe("tasks commands", () => {
     expect(readFileSync(file).equals(before)).toBe(true);
     await tasks(root, "add", "--title", "X");
     const database = new DatabaseSync(file);
-    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     database.close();
     const overview = await json<{ roadmaps: { title: string; milestones: { title: string; tasks: Task[] }[] }[] }>(
       root,
@@ -625,7 +625,7 @@ describe("who added a task", () => {
     });
     store?.close();
     const database = new DatabaseSync(file);
-    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     database.close();
 
     expect((await json<{ task: Task }>(root, "show", String(added?.id))).task).toMatchObject({
@@ -680,7 +680,7 @@ describe("the workflow switch of a task", () => {
     expect(readFileSync(file).equals(before)).toBe(true);
     await tasks(root, "add", "--title", "New");
     const database = new DatabaseSync(file);
-    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     database.close();
     const after = (await json<{ tasks: Task[] }>(root, "list")).tasks;
     expect(after.filter((task) => task.title !== "New").map((task) => [task.title, task.workflow])).toEqual([
@@ -736,5 +736,110 @@ describe("the workflow switch of a task", () => {
     expect(await tasks(root, "roadmap")).toContain("A (workflow off)");
     const listed = (await json<{ tasks: Task[] }>(root, "list")).tasks;
     expect(listed.map((task) => task.workflow)).toEqual(["off", "on"]);
+  });
+});
+
+/** A version 4 database: version 3 with the workflow switch, and no QA switch yet. */
+function writeVersion4(file: string): void {
+  writeVersion3(file);
+  const database = new DatabaseSync(file);
+  database.exec(`
+    ALTER TABLE tasks ADD COLUMN workflow TEXT NOT NULL DEFAULT 'on' CHECK (workflow IN ('on', 'off'));
+    UPDATE tasks SET workflow = 'off' WHERE title = 'Receipts';
+    PRAGMA user_version = 4;
+  `);
+  database.close();
+}
+
+describe("the QA switch of a task", () => {
+  it("TC-TASK-047: a version 4 database reads every task as ask, unchanged, and goes to version 5 on the first write", async () => {
+    const root = makeTempFolder();
+    const file = tasksDatabaseFile(tool(root));
+    writeVersion4(file);
+    const before = readFileSync(file);
+    const listed = (await json<{ tasks: Task[] }>(root, "list")).tasks;
+    expect(listed.map((task) => [task.title, task.qa, task.workflow])).toEqual([
+      ["Payments", "ask", "on"],
+      ["Receipts", "ask", "off"],
+      ["Infra", "ask", "on"],
+    ]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    await tasks(root, "add", "--title", "C");
+    const database = new DatabaseSync(file);
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    database.close();
+    const after = (await json<{ tasks: Task[] }>(root, "list")).tasks;
+    expect(after.map((task) => [task.title, task.qa, task.workflow])).toEqual([
+      ["Payments", "ask", "on"],
+      ["Receipts", "ask", "off"],
+      ["Infra", "ask", "on"],
+      ["C", "ask", "on"],
+    ]);
+  });
+
+  it("FR-TASK-034: versions 1 to 3 also read every task as ask, unchanged, and get the QA switch on the first write", async () => {
+    for (const write of [writeVersion1, writeVersion2, writeVersion3]) {
+      const root = makeTempFolder();
+      const file = tasksDatabaseFile(tool(root));
+      write(file);
+      const before = readFileSync(file);
+      const listed = (await json<{ tasks: Task[] }>(root, "list")).tasks;
+      expect(listed.length).toBeGreaterThan(0);
+      expect(listed.every((task) => task.qa === "ask")).toBe(true);
+      expect(readFileSync(file).equals(before)).toBe(true);
+      await tasks(root, "add", "--title", "C", "--no-qa");
+      const database = new DatabaseSync(file);
+      expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+      database.close();
+      const after = (await json<{ tasks: Task[] }>(root, "list")).tasks;
+      expect(after.map((task) => task.qa)).toEqual([...listed.map(() => "ask"), "off"]);
+    }
+  });
+
+  it("TC-TASK-048: tasks qa sets the switch, and says when it already was", async () => {
+    const root = makeTempFolder();
+    await tasks(root, "add", "--title", "A");
+    expect(await tasks(root, "qa", "1", "off")).toBe("Automated QA is off for task 1.\n");
+    expect(await tasks(root, "qa", "1", "off")).toBe("Automated QA was already off for task 1.\n");
+    expect(await json(root, "qa", "1", "ask")).toMatchObject({ task: { id: 1, qa: "ask" }, isChanged: true });
+  });
+
+  it("TC-TASK-049: an unknown state or task is refused, and nothing changes", async () => {
+    const root = makeTempFolder();
+    await tasks(root, "add", "--title", "A");
+    await expect(tasks(root, "qa", "1", "maybe")).rejects.toThrow("Use ask, on or off.");
+    await expect(tasks(root, "qa", "99", "off")).rejects.toThrow("Task 99 doesn't exist.");
+    await expect(tasks(root, "qa", "abc", "on")).rejects.toThrow('"abc" isn\'t a valid task ID.');
+    expect((await json<{ task: Task }>(root, "show", "1")).task.qa).toBe("ask");
+  });
+
+  it("TC-TASK-050: tasks qa works on a task in an open workflow change", async () => {
+    const root = makeTempFolder();
+    await tasks(root, "add", "--title", "A", "--spec", "gui");
+    writeProject(root, {
+      ".luseen/workflow/task-1.json": JSON.stringify({ key: "task-1", taskId: 1, status: "open" }),
+    });
+    expect(await tasks(root, "qa", "1", "off")).toBe("Automated QA is off for task 1.\n");
+    expect((await json<{ task: Task }>(root, "show", "1")).task.qa).toBe("off");
+  });
+
+  it("TC-TASK-051: --qa and --no-qa set the switch at add, and every list shows on and off", async () => {
+    const root = makeTempFolder();
+    await tasks(root, "add", "--title", "A", "--no-qa");
+    await tasks(root, "add", "--title", "B", "--qa", "on");
+    await tasks(root, "add", "--title", "C");
+    expect(await tasks(root, "list")).toMatch(/#1 \[open\] A \(QA off\)\n.*#2 \[open\] B \(QA on\)\n.*#3 \[open\] C$/m);
+    expect(await tasks(root, "roadmap")).toContain("A (QA off)");
+    expect(await tasks(root, "show", "1")).toContain("QA: off");
+    expect(await tasks(root, "show", "2")).toContain("QA: on");
+    expect(await tasks(root, "show", "3")).toContain("QA: ask");
+    const listed = (await json<{ tasks: Task[] }>(root, "list")).tasks;
+    expect(listed.map((task) => task.qa)).toEqual(["off", "on", "ask"]);
+  });
+
+  it("TC-TASK-052: --qa with an unknown state adds no task", async () => {
+    const root = makeTempFolder();
+    await expect(tasks(root, "add", "--title", "A", "--qa", "sometimes")).rejects.toThrow("Use ask, on or off.");
+    expect(await tasks(root, "list")).toBe("No tasks.\n");
   });
 });

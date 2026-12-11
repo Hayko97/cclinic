@@ -60,6 +60,7 @@ const task = (
   addedForTask: null,
   role: "developer",
   workflow: "on",
+  qa: "ask",
 });
 
 const run = (taskId: number, dependsOn: number[] = [], status: TaskRun["status"] = "waiting"): TaskRun => ({

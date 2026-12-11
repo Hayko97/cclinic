@@ -18,6 +18,9 @@ export const SKIPPABLE_STEPS = ["spec", "qa", "review", "preview"] as const;
 export type SkippableStep = (typeof SKIPPABLE_STEPS)[number];
 export const REVIEW_VERDICTS = ["approve", "changes"] as const;
 export const CHANGE_STATUSES = ["open", "stopped", "blocked", "done"] as const;
+/** FR-MCP-085: a change runs automated QA, or the user tests it by hand. */
+export const CHANGE_QA_STATES = ["on", "off"] as const;
+export type ChangeQa = (typeof CHANGE_QA_STATES)[number];
 
 /** Gates that only an approver can pass, with the answers they accept (FR-MCP-018, FR-MCP-024, FR-MCP-025). */
 export const GATE_ANSWERS = {
@@ -94,7 +97,7 @@ export const autoStatusInputSchema = z.strictObject({
 
 const atSchema = z.string();
 const pendingSchema = z.strictObject({
-  kind: z.enum(["gate", "skip", "resume", "end", "end-files", "switch-off"]),
+  kind: z.enum(["gate", "skip", "resume", "end", "end-files", "switch-off", "qa"]),
   gate: z.enum(ASKED_GATES as [AskedGate, ...AskedGate[]]).nullable(),
   step: z.enum(SKIPPABLE_STEPS).nullable(),
   reason: z.string().nullable(),
@@ -165,6 +168,8 @@ export const workflowStateSchema = z.strictObject({
   title: z.string().nullable().default(null),
   /** FR-MCP-072: its task was added by the workflow when the user approved it (FR-MCP-069, FR-MCP-070). */
   isTaskAdded: z.boolean().default(false),
+  /** FR-MCP-085: whether automated QA runs for this change. Older states have none. */
+  qa: z.enum(CHANGE_QA_STATES).default("on"),
   startedAt: atSchema,
   updatedAt: atSchema,
 });
@@ -259,6 +264,7 @@ export function beginChange(
     taskId: input.taskId ?? null,
     title: input.title === undefined ? null : redact(input.title).text,
     isTaskAdded: false,
+    qa: "on",
     spec: input.spec,
     changeType: input.changeType,
     approverMode: context.approverMode,
@@ -288,6 +294,29 @@ export function beginChange(
     startedAt: context.now,
     updatedAt: context.now,
   };
+}
+
+/** FR-MCP-083: asked when a change starts, unless its task's QA switch is already on or off. */
+export function qaQuestion(subject: string): string {
+  return `Run automated QA for ${subject}?`;
+}
+
+export const QA_OFF_REASON = "Automated QA is off: the user tests this change by hand.";
+
+/** FR-MCP-088: a change past `qa` keeps its QA as it is. */
+const QA_SWITCH_STEPS: readonly Step[] = ["spec", "implement", "qa"];
+
+/**
+ * FR-MCP-085, FR-MCP-088: off records QA as skipped, so G2 passes with no run; on removes that skip again, so G2
+ * needs a passing run. Unchanged when the change already has that QA or is past `qa`.
+ */
+export function withChangeQa(state: WorkflowState, qa: ChangeQa, now: string): WorkflowState {
+  if (state.qa === qa || !QA_SWITCH_STEPS.includes(state.step)) return state;
+  const skips =
+    qa === "off"
+      ? [...state.skips, { step: "qa" as const, reason: QA_OFF_REASON, at: now }]
+      : state.skips.filter((skip) => skip.step !== "qa" || skip.reason !== QA_OFF_REASON);
+  return touch({ ...state, qa, skips }, now);
 }
 
 export function qaRunsUsed(state: WorkflowState): number {
@@ -346,10 +375,23 @@ function touch(state: WorkflowState, now: string): WorkflowState {
   return { ...state, updatedAt: now };
 }
 
+/** FR-MCP-086, FR-MCP-087: what the agent does instead of QA when it's off. */
+const QA_OFF_NOTES: Partial<Record<Step, string>> = {
+  qa: "Automated QA is off for this change: don't run QA or the test-spec skill; advance to review.",
+  preview:
+    "Automated QA was off for this change: give the user steps to test by hand every test case in the spec's verification.md that covers a requirement this change touched, not only the manual ones.",
+};
+
 /** Moves into a step whose gate has passed. */
 export function enterStep(state: WorkflowState, to: Step, now: string): Outcome {
   const entered = touch({ ...state, step: to, status: to === "done" ? "done" : state.status }, now);
-  return { state: entered, message: `The change is now at "${to}".` };
+  const note = state.qa === "off" ? QA_OFF_NOTES[to] : undefined;
+  return { state: entered, message: `The change is now at "${to}".${note === undefined ? "" : ` ${note}`}` };
+}
+
+/** FR-MCP-086: QA tools are refused while a change's QA is off. */
+export function qaOffRefusal(taskId: number | null): string {
+  return `Automated QA is off for this change, so nothing changed. The user can turn it on with \`luseen tasks qa ${taskId ?? "<id>"} on\` or in the GUI.`;
 }
 
 /** FR-MCP-018: after a review doc, the spec is only approved or refined. */
@@ -433,9 +475,11 @@ function resultLines(state: WorkflowState): string[] {
   const review = state.reviews.at(-1);
   const preview = state.preview?.detail.split("\n")[0]?.trim();
   return [
-    lastRun === undefined
-      ? "QA: none"
-      : `QA: ${plural(state.qaRuns.length, "run")}, the last one ${lastRun.passed ? "passed" : "failed"}`,
+    state.qa === "off"
+      ? "QA: off, tested by hand"
+      : lastRun === undefined
+        ? "QA: none"
+        : `QA: ${plural(state.qaRuns.length, "run")}, the last one ${lastRun.passed ? "passed" : "failed"}`,
     review === undefined
       ? "Code review: none"
       : `Code review: ${review.verdict}, open findings: ${review.findings.blocking} blocking, ${review.findings.shouldFix} should-fix, ${review.findings.nit} nit`,
@@ -541,6 +585,16 @@ const ANSWER_LABELS: Readonly<
   "switch-off": {
     yes: { label: "Turn it off", description: "Agents work without luseen's spec, QA, review and approval steps." },
     no: { label: "Keep it on", description: "Nothing changes." },
+  },
+  qa: {
+    yes: {
+      label: "Run automated QA",
+      description: "A QA agent tests the change against the spec before the code review.",
+    },
+    no: {
+      label: "Skip it, I'll test by hand",
+      description: "The change goes from implement to the code review, and you test it by hand at the preview.",
+    },
   },
 };
 
@@ -829,6 +883,7 @@ export function summarizeState(state: WorkflowState) {
     spec: state.spec,
     changeType: state.changeType,
     approverMode: state.approverMode,
+    qa: state.qa,
     qaRunsUsed: qaRunsUsed(state),
     codeReviewsUsed: codeReviewsUsed(state),
     preview: state.preview,
@@ -848,6 +903,7 @@ const CARD_HEADERS: Readonly<Record<AskedGate | QuestionKind, string>> = {
   end: "Open change",
   "end-files": "Open change",
   "switch-off": "Workflow",
+  qa: "QA",
 };
 
 /** FR-MCP-059: a question as a card for Claude Code's `AskUserQuestion`. */
@@ -961,6 +1017,7 @@ export function taskToAdd(state: WorkflowState, gate: AskedGate, answer: string,
     title: state.title ?? `Change to ${state.spec}`,
     description: cutText(summary === undefined ? NO_SUMMARY : redact(summary).text, TASK_LIMITS.text),
     spec: state.spec,
+    qa: state.qa,
   };
 }
 

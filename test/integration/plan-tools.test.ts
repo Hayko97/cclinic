@@ -15,7 +15,7 @@ import { decisionPorts } from "../../src/cli/planning-ports.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import { UsageError } from "../../src/core/errors.js";
 import { newPlanSession, roadmapRequest, type PlanTarget, type RoadmapProposal } from "../../src/core/planning.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 vi.mock("@clack/prompts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@clack/prompts")>()),
@@ -94,6 +94,7 @@ async function connect(root: string, options: { answers?: string[]; plan?: strin
   if (options.answers !== undefined) {
     const answers = options.answers;
     client.setRequestHandler(ElicitRequestSchema, (request) => {
+      if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
       if (!("requestedSchema" in request.params)) throw new Error("Expected a form question");
       const field = request.params.requestedSchema.properties["answer"];
       asked.push({ message: request.params.message, answers: field && "enum" in field ? field.enum : undefined });

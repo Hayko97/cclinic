@@ -21,6 +21,8 @@ import {
   summarizeState,
   refinedTask,
   taskToAdd,
+  QA_OFF_REASON,
+  withChangeQa,
   workflowStateSchema,
   type GateFacts,
   type Outcome,
@@ -476,6 +478,7 @@ describe("approved work kept as a task (FR-MCP-069 to FR-MCP-072)", () => {
       title: "Change to user-login",
       description: "S",
       spec: "user-login",
+      qa: "on",
     });
     expect(taskToAdd(begin(), "G1", "refine", "S")).toBeUndefined();
     expect(taskToAdd(begin("feature", 3), "G1", "approve", "S")).toBeUndefined();
@@ -493,5 +496,40 @@ describe("approved work kept as a task (FR-MCP-069 to FR-MCP-072)", () => {
     expect(
       refinedTask({ description: "e".repeat(4000), spec: null }, { spec: "s", summary: "x", date: "2026-11-28" }),
     ).toBeUndefined();
+  });
+});
+
+describe("a change's automated QA (FR-MCP-085, FR-MCP-087, FR-MCP-088)", () => {
+  it("TC-MCP-168: QA off records a skip of qa, so the change reaches review with no QA run", () => {
+    const off = withChangeQa({ ...begin(), step: "implement" }, "off", NOW);
+    expect(off.qa).toBe("off");
+    expect(off.skips).toEqual([{ step: "qa", reason: QA_OFF_REASON, at: NOW }]);
+    expect(checkAdvance(off, "qa", [])).toEqual({ gate: undefined, isAnswerNeeded: false });
+    const atQa = { ...off, step: "qa" as const };
+    expect(checkAdvance(atQa, "review", [])).toEqual({ gate: "G2", isAnswerNeeded: false });
+    expect(checkAdvance({ ...begin(), step: "qa" }, "review", [])).toHaveProperty("refusal");
+  });
+
+  it("FR-MCP-088: on removes only that skip, and a change past qa keeps its QA", () => {
+    const off = withChangeQa({ ...begin(), step: "implement" }, "off", NOW);
+    const skipped = { ...off, skips: [...off.skips, { step: "preview" as const, reason: "R", at: NOW }] };
+    expect(withChangeQa(skipped, "on", NOW)).toMatchObject({ qa: "on", skips: [{ step: "preview" }] });
+    const past = { ...off, step: "review" as const };
+    expect(withChangeQa(past, "on", NOW)).toBe(past);
+    expect(withChangeQa(off, "off", NOW)).toBe(off);
+  });
+
+  it("TC-MCP-171: the G5 question says QA was off and tested by hand", () => {
+    const off = { ...withChangeQa({ ...begin(), step: "implement" }, "off", NOW), step: "approval" as const };
+    const { question } = gateQuestion(off, "G5", {
+      summary: "S",
+      requirementChanges: [],
+      specPaths: [],
+      changedFiles: [],
+      isOwnFiles: false,
+      otherUncommittedFiles: 0,
+    });
+    expect(question).toContain("QA: off, tested by hand");
+    expect(question).toContain("Skipped: qa");
   });
 });

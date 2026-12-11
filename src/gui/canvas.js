@@ -184,6 +184,7 @@ function taskCard(task) {
       task.mode === null ? null : badge(MODE_LABELS[task.mode], `mode mode-${task.mode}`),
       task.needsYou ? badge("Needs you", "needs-you") : null,
       task.workflow === "off" ? badge("Workflow off", "workflow-off") : null,
+      task.qa === "off" ? badge("QA off", "qa-off") : null,
     ),
     element("div", { className: "card-title" }, task.title),
     // FR-GUI-092: a task that needs the user shows its question in place of its description.

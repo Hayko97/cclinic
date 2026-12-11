@@ -2,7 +2,9 @@
 import type { CanvasPorts } from "../../src/application/gui-canvas.js";
 import type { AnswerPorts } from "../../src/application/gui-answers.js";
 import type { Planner } from "../../src/application/gui-planning.js";
+import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
 import { UsageError } from "../../src/core/errors.js";
+import { answerPending } from "../../src/core/workflow.js";
 import {
   chmodSync,
   copyFileSync,
@@ -376,3 +378,26 @@ export const NO_PLANNER: Planner = {
   stream: () => () => undefined,
   shutdown: () => Promise.resolve(),
 };
+
+/**
+ * mcp-server FR-MCP-083: the question asked when a change starts. Tests that aren't about it answer it themselves,
+ * with "run automated QA", so the answers they queue go to the questions they test.
+ */
+export function isQaStartQuestion(request: { readonly params: { readonly message?: unknown } }): boolean {
+  return typeof request.params.message === "string" && request.params.message.startsWith("Run automated QA for ");
+}
+export const RUN_QA_ANSWER = { action: "accept", content: { answer: "yes" } } as const;
+
+/**
+ * mcp-server FR-MCP-083: in card mode, answers a change's waiting QA question with "run automated QA", as
+ * `luseen approve` would. True when one was waiting, so the caller calls workflow_begin again to record it.
+ */
+export async function runQaOnWaitingCard(root: string): Promise<boolean> {
+  const store = openWorkflowStore(root);
+  const waiting = (await store.list()).find((state) => state.pending?.kind === "qa" && state.pending.answer === null);
+  if (waiting === undefined) return false;
+  const outcome = answerPending(waiting, "yes", null, new Date().toISOString());
+  if ("refusal" in outcome) throw new Error(outcome.refusal);
+  await store.save(outcome.state);
+  return true;
+}

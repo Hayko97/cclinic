@@ -113,6 +113,13 @@ const settingsFile = (root: string) => path.join(root, ".luseen/settings.json");
 const settings = (root: string) =>
   existsSync(settingsFile(root)) ? (JSON.parse(readFileSync(settingsFile(root), "utf8")) as unknown) : undefined;
 
+function qaOf(root: string, id: number): string | undefined {
+  const store = openTaskStore(path.join(root, ".luseen"), "read");
+  const qa = store?.getTask(id)?.qa;
+  store?.close();
+  return qa;
+}
+
 function workflowOf(root: string, id: number): string | undefined {
   const store = openTaskStore(path.join(root, ".luseen"), "read");
   const workflow = store?.getTask(id)?.workflow;
@@ -207,5 +214,84 @@ describe("a task's workflow switch", () => {
     ]);
     expect([workflowOf(root, 3), workflowOf(root, 4)]).toEqual(["off", "on"]);
     await expect.poll(() => page.locator('[data-key="task-3"] .badge.workflow-off').count()).toBe(1);
+  });
+});
+
+describe("a task's automated QA switch (FR-GUI-112, FR-GUI-113)", () => {
+  it("TC-GUI-187: the panel's Automated QA choice sets the task's switch, and the card and List show QA off", async () => {
+    const root = project();
+    const { page } = await open(root);
+    await page.locator('[data-key="task-1"]').click();
+    const choice = page.locator('#panel-body [data-focus="task-qa"]');
+    expect(await choice.inputValue()).toBe("ask");
+    await choice.selectOption("off");
+    await expect.poll(() => qaOf(root, 1), { timeout: 2000 }).toBe("off");
+    await expect.poll(() => page.locator('[data-key="task-1"] .badge', { hasText: "QA off" }).count()).toBe(1);
+    await page.locator('[data-layout="list"]').click();
+    await expect.poll(() => page.locator("tr", { hasText: "#1 Task a" }).getByText("QA off").count()).toBe(1);
+    await page.locator('[data-layout="canvas"]').click();
+    await page.locator('[data-key="task-1"]').click();
+    await page.locator('#panel-body [data-focus="task-qa"]').selectOption("ask");
+    await expect.poll(() => qaOf(root, 1)).toBe("ask");
+    await expect.poll(() => page.locator('[data-key="task-1"] .badge', { hasText: "QA off" }).count()).toBe(0);
+  });
+
+  it("TC-GUI-188: a task in an open change can have its QA turned off, with no refusal", async () => {
+    const root = project();
+    await openWorkflowStore(root).save(
+      beginChange(
+        { changeType: "feature", spec: "core", taskId: 2 },
+        { key: stateKey(2, "main"), approverMode: "user", now: new Date().toISOString() },
+      ),
+    );
+    const { page } = await open(root);
+    await page.locator('[data-key="task-2"]').click();
+    await page.locator('#panel-body [data-focus="task-qa"]').selectOption("off");
+    await expect.poll(() => qaOf(root, 2)).toBe("off");
+    await expect.poll(() => page.locator('[data-key="task-2"] .badge', { hasText: "QA off" }).count()).toBe(1);
+  });
+
+  it("TC-GUI-187, TC-GUI-188: the panel's choice is labelled Automated QA, and a task in a change goes from on to off with no refusal", async () => {
+    const root = project();
+    const store = openTaskStore(path.join(root, ".luseen"), "update");
+    store?.setQa(2, "on");
+    store?.close();
+    await openWorkflowStore(root).save(
+      beginChange(
+        { changeType: "feature", spec: "core", taskId: 2 },
+        { key: stateKey(2, "main"), approverMode: "user", now: new Date().toISOString() },
+      ),
+    );
+    const { page } = await open(root);
+    await page.locator('[data-key="task-2"]').click();
+    const choice = page.locator("#panel-body").getByLabel("Automated QA");
+    expect(await choice.inputValue()).toBe("on");
+    expect(await choice.locator("option").allTextContents()).toEqual(["Ask each time", "On", "Off"]);
+    await choice.selectOption("off");
+    await expect.poll(() => qaOf(root, 2)).toBe("off");
+    await expect.poll(() => page.locator("#notice").textContent()).toContain("Automated QA for task #2: Off.");
+    await expect.poll(() => page.locator('[data-key="task-2"] .badge', { hasText: "QA off" }).count()).toBe(1);
+  });
+
+  it("TC-GUI-189: the add-task form adds a task with the Automated QA chosen, Ask each time by default", async () => {
+    const root = project();
+    const { page, started } = await open(root);
+    for (const [title, qa] of [
+      ["A", undefined],
+      ["B", "off"],
+    ] as const) {
+      await page.locator("#add-task-open").click();
+      await page.locator('input[name="title"]').fill(title);
+      expect(await page.locator('#add-task-form select[name="qa"]').inputValue()).toBe("ask");
+      if (qa !== undefined) await page.locator('#add-task-form select[name="qa"]').selectOption(qa);
+      await page.locator('#add-task-form button[type="submit"]').click();
+      await expect.poll(() => page.locator("#add-task").isVisible()).toBe(false);
+    }
+    expect(started.filter((args) => args[1] === "add")).toEqual([
+      ["tasks", "add", "--title=A", "--json"],
+      ["tasks", "add", "--title=B", "--qa=off", "--json"],
+    ]);
+    expect([qaOf(root, 3), qaOf(root, 4)]).toEqual(["ask", "off"]);
+    await expect.poll(() => page.locator('[data-key="task-4"] .badge', { hasText: "QA off" }).count()).toBe(1);
   });
 });

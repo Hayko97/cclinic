@@ -107,3 +107,9 @@
 - **Evidence matching:** a spec that cites a folder (`src/widgets/`) or a symbol and not a file path. Should a folder citation count for every file under it?
 - **Toolkit dependency:** the toolkit part of step 2 (FR-UPD-013) needs claude-toolkit built first. Should project-update be built after it, or should FR-UPD-013 ship later?
 - **Version-check cache:** is 24 hours right for `workflow_status` (FR-UPD-025), and where exactly in the user config folder?
+
+## Per-task QA switch (mcp-server FR-MCP-082 to FR-MCP-089)
+
+- **QA switch in auto runs:** `luseen auto` and `--approver pm-agent` ignore a task's QA switch for now (FR-MCP-089), so automated runs always run QA. Should a task with QA `off` skip the QA round in an auto run, with the PM's implementation review and the code review still running (automated-mode FR-AUTO-021)?
+- **Checks with QA off:** with automated QA off, nothing runs the project's checks (lint, types, tests) before the code review. Should the developer still run them, or the reviewer?
+- **A project-wide default:** should the project have a default QA switch in `.luseen/settings.json`, so new tasks start `off` and nothing is asked?

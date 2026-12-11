@@ -1116,4 +1116,20 @@ describe("the workflow switch (FR-INSTR-048, FR-INSTR-049)", () => {
       "Never turn the workflow off, for the project or a task, unless the user asks you to.",
     );
   });
+
+  it("TC-INSTR-082: with QA off, the agent runs no QA, goes on to the review and gives hand-test steps", () => {
+    const block = renderAgentsBlock(".luseen/sdd");
+    expect(block).toContain("When QA is off for a change, don't run the `test-spec` skill or a QA agent");
+    expect(block).toContain("go on to the code review");
+    expect(block).toContain(
+      "give the user steps to test by hand every test case of the spec that covers what the change touched",
+    );
+  });
+
+  it("TC-INSTR-083: without the tools, the agent asks about QA on a card and saves the answer on the task", () => {
+    const block = renderAgentsBlock(".luseen/sdd");
+    expect(block).toContain("Without the tools, ask it yourself on a card at the start of each change");
+    expect(block).toContain('`luseen tasks show <id> --json` has `"qa": "on"` or `"off"`');
+    expect(block).toContain("save the answer with `luseen tasks qa <id> on|off` when there's a task");
+  });
 });

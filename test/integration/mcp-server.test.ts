@@ -18,7 +18,7 @@ import { createProjectServer } from "../../src/cli/mcp-command.js";
 import { runClean } from "../../src/cli/other-commands.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import { holdsOnlyLuseenServer, stripLuseenServer } from "../../src/core/mcp-config.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -76,6 +76,7 @@ async function connect(root: string, answers?: Answer[]) {
   const asked: { message: string; answers: unknown; titles: unknown }[] = [];
   if (answers !== undefined) {
     client.setRequestHandler(ElicitRequestSchema, (request) => {
+      if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
       if (!("requestedSchema" in request.params)) throw new Error("Expected a form question");
       const answerField = request.params.requestedSchema.properties["answer"];
       const options = answerField && "oneOf" in answerField ? answerField.oneOf : undefined;
@@ -895,7 +896,8 @@ describe("approval timeout", () => {
       let release: (() => void) | undefined;
       const server = await createProjectServer({ dir: root, approver: "user" }, context);
       const client = new Client({ name: "slow", version: "1.0.0" }, { capabilities: { elicitation: {} } });
-      client.setRequestHandler(ElicitRequestSchema, async () => {
+      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+        if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
         await new Promise<void>((resolve) => (release = resolve));
         return { action: "accept", content: { answer: "approve" } };
       });
@@ -1066,10 +1068,13 @@ describe("reset and the ignored workflow folder, QA", () => {
     );
     const answers = ["approve", "approve", "yes"];
     const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
-    client.setRequestHandler(ElicitRequestSchema, () => ({
-      action: "accept",
-      content: { answer: answers.shift() ?? "no" },
-    }));
+    client.setRequestHandler(ElicitRequestSchema, (request) => {
+      if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
+      return {
+        action: "accept",
+        content: { answer: answers.shift() ?? "no" },
+      };
+    });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     await client.connect(clientSide);

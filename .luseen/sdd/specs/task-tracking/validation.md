@@ -20,3 +20,4 @@ Acceptance criteria from the user's point of view.
 | VAL-TASK-014 | FR-TASK-028, FR-TASK-029 | I can drop a roadmap without losing tasks | Removing a roadmap keeps its tasks, and a wrong ID gives a clear error and changes nothing |
 | VAL-TASK-015 | FR-TASK-030 | I can tell which tasks the agents added and why | A task added during an automated run shows that the PM added it, in which run, for which task, and whether it's DevOps work |
 | VAL-TASK-016 | FR-TASK-031, FR-TASK-032, FR-TASK-033 | I can mark a task to be done without luseen's workflow | I can turn the workflow off or on for a task, or add one with it off, and every task list shows which tasks have it off |
+| VAL-TASK-017 | FR-TASK-034, FR-TASK-035, FR-TASK-036 | I can mark a task to be tested by hand | I can set a task's automated QA to ask, on or off when I add it or later, see which tasks have it on or off, and my older tasks are asked as before |

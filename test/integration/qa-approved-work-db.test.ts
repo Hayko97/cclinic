@@ -9,7 +9,7 @@ import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskDatabaseError } from "../../src/core/errors.js";
 import type { WorkflowState } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const failures = vi.hoisted(() => ({ setStatus: false }));
 
@@ -92,7 +92,8 @@ afterEach(async () => {
 async function connect(root: string, answers: string[]) {
   const server = await createProjectServer({ dir: root, approver: "user" }, context);
   const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, () => {
+  client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     const next = answers.shift() ?? "cancel";
     return next === "cancel" ? { action: "cancel" } : { action: "accept", content: { answer: next } };
   });

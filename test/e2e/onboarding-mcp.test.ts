@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = path.join(REPO, "bin/luseen.js");
@@ -62,7 +62,8 @@ async function connect(root: string, answers: string[] = [], home?: string) {
     stderr: "pipe",
   });
   const client = new Client({ name: "e2e", version: "1.0.0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, () => {
+  client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     const next = answers.shift() ?? "cancel";
     return next === "cancel" ? { action: "cancel" } : { action: "accept", content: { answer: next } };
   });

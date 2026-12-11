@@ -92,6 +92,7 @@ describe("tasks commands", () => {
         "addedForTask",
         "role",
         "workflow",
+        "qa",
       ].sort(),
     );
     expect(task).toMatchObject({ id: 2, title: "Lock", description: "After 5", milestoneId: null, spec: "auth" });
@@ -226,5 +227,74 @@ describe("tasks commands", () => {
     expect(luseen([root, "--yes"], { withClaude: true, env: { FAKE_CLAUDE_RECORD: record } }).code).toBe(0);
     expect(existsSync(record)).toBe(false);
     expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("the QA switch of a task (FR-TASK-035, FR-TASK-036)", () => {
+  it("TC-TASK-049, TC-TASK-052: an unknown state or task exits 2 and changes nothing", () => {
+    const root = makeTempFolder();
+    expect(tasks(root, "add", "--title", "A", "--qa", "sometimes")).toMatchObject({ code: 2 });
+    expect(tasks(root, "add", "--title", "A")).toMatchObject({ code: 0 });
+    const wrongState = tasks(root, "qa", "1", "maybe");
+    expect(wrongState.code).toBe(2);
+    expect(wrongState.stderr).toContain("ask, on or off");
+    expect(tasks(root, "qa", "99", "off")).toMatchObject({ code: 2 });
+    expect(tasks(root, "qa", "abc", "on")).toMatchObject({ code: 2 });
+    expect(JSON.parse(tasks(root, "list", "--json").stdout)).toMatchObject({ tasks: [{ title: "A", qa: "ask" }] });
+  });
+
+  it("TC-TASK-048: tasks qa exits 0, also when the task already has that state", () => {
+    const root = makeTempFolder();
+    tasks(root, "add", "--title", "A");
+    expect(tasks(root, "qa", "1", "off")).toMatchObject({ code: 0, stdout: "Automated QA is off for task 1.\n" });
+    expect(tasks(root, "qa", "1", "off")).toMatchObject({
+      code: 0,
+      stdout: "Automated QA was already off for task 1.\n",
+    });
+    expect(tasks(root, "qa", "1", "ask")).toMatchObject({ code: 0, stdout: "Automated QA is ask for task 1.\n" });
+    expect(JSON.parse(tasks(root, "show", "1", "--json").stdout)).toMatchObject({ task: { qa: "ask" } });
+  });
+
+  it("TC-TASK-049: an unknown task or ID is refused naming the ID", () => {
+    const root = makeTempFolder();
+    tasks(root, "add", "--title", "A");
+    const missing = tasks(root, "qa", "99", "off");
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain("99");
+    const wrongId = tasks(root, "qa", "abc", "on");
+    expect(wrongId.code).toBe(2);
+    expect(wrongId.stderr).toContain("abc");
+    expect(JSON.parse(tasks(root, "show", "1", "--json").stdout)).toMatchObject({ task: { qa: "ask" } });
+  });
+
+  it("TC-TASK-050: tasks qa works on a task in an open workflow change", () => {
+    const root = makeTempFolder();
+    tasks(root, "add", "--title", "A", "--spec", "gui");
+    writeProject(root, {
+      ".luseen/workflow/task-1.json": JSON.stringify({ key: "task-1", taskId: 1, status: "open" }),
+    });
+    expect(tasks(root, "qa", "1", "off")).toMatchObject({ code: 0, stdout: "Automated QA is off for task 1.\n" });
+    expect(JSON.parse(tasks(root, "show", "1", "--json").stdout)).toMatchObject({ task: { qa: "off" } });
+  });
+
+  it("TC-TASK-051: --qa and --no-qa set the switch at add, and list, show and JSON show it", () => {
+    const root = makeTempFolder();
+    expect(tasks(root, "add", "--title", "A", "--no-qa").code).toBe(0);
+    expect(tasks(root, "add", "--title", "B", "--qa", "on").code).toBe(0);
+    expect(tasks(root, "add", "--title", "C").code).toBe(0);
+    const list = tasks(root, "list").stdout;
+    expect(list).toMatch(/A \(QA off\)/);
+    expect(list).toMatch(/B \(QA on\)/);
+    expect(list).not.toMatch(/C \(QA/);
+    expect(tasks(root, "show", "1").stdout).toContain("QA: off");
+    expect(tasks(root, "show", "2").stdout).toContain("QA: on");
+    const listed = JSON.parse(tasks(root, "list", "--json").stdout) as { tasks: { qa: string }[] };
+    expect(listed.tasks.map((task) => task.qa)).toEqual(["off", "on", "ask"]);
+  });
+
+  it("FR-TASK-035: tasks qa with no task database exits 2 and creates nothing", () => {
+    const root = makeTempFolder();
+    expect(tasks(root, "qa", "1", "off").code).toBe(2);
+    expect(existsSync(path.join(root, ".luseen"))).toBe(false);
   });
 });

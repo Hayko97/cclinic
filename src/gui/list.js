@@ -20,6 +20,7 @@ function taskRow(task, open) {
       {},
       element("span", { className: `badge status status-${task.status}` }, STATUS_LABELS[task.status] ?? task.status),
       task.workflow === "off" ? element("span", { className: "badge workflow-off" }, "Workflow off") : "",
+      task.qa === "off" ? element("span", { className: "badge qa-off" }, "QA off") : "",
     ),
     element(
       "td",

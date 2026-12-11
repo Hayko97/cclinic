@@ -19,8 +19,10 @@ import {
   renderTask,
   renderTaskList,
   summarizeRoadmap,
+  TASK_QA_STATES,
   taskInputSchema,
   type Task,
+  type TaskQa,
   type TaskStatus,
   type WorkflowSwitch,
 } from "../core/tasks.js";
@@ -90,6 +92,13 @@ function addPlanOnlyCommand(parent: Command, name: string, what: string, context
     context.reporter.debug(`Refused tasks ${parent.name()} ${name}.`);
     throw new UsageError(`${what} isn't available here. ${PLAN_HINT}`);
   });
+}
+
+/** FR-TASK-035, FR-TASK-036 */
+function parseQa(value: string): TaskQa {
+  const qa = TASK_QA_STATES.find((item) => item === value);
+  if (qa === undefined) throw new UsageError(`"${value}" isn't a QA state. Use ask, on or off.`);
+  return qa;
 }
 
 /** FR-TASK-032, mcp-server FR-MCP-081: sets a task's switch, refusing to turn off a task a change or a run works on. */
@@ -204,6 +213,8 @@ export function addTasksCommand(program: Command, context: CommandContext): void
       .option("--spec <name>", "spec it belongs to, such as user-login")
       .option("--depends-on <id>", "a task that must be done first. Repeatable", collect, [])
       .option("--no-workflow", "work on it without luseen's spec, QA, review and approval steps")
+      .option("--qa <state>", "automated QA for its changes: ask (default), on or off")
+      .option("--no-qa", "test its changes by hand: the same as --qa off")
       .option("--milestone <id>", "not available: use luseen plan --task"),
     'luseen tasks add --title "Lock accounts" --spec auth --depends-on 2 --json',
   ).action(
@@ -214,12 +225,14 @@ export function addTasksCommand(program: Command, context: CommandContext): void
         spec?: string;
         dependsOn: readonly string[];
         workflow: boolean;
+        qa?: string | false;
         milestone?: string;
       },
     ) => {
       if (options.milestone !== undefined) {
         throw new UsageError(`A task joins a roadmap's milestone only through luseen plan --task. ${PLAN_HINT}`);
       }
+      const qa = options.qa === false ? "off" : parseQa(options.qa ?? "ask");
       const input = parseInput(taskInputSchema, {
         title: options.title,
         description: options.description,
@@ -230,6 +243,7 @@ export function addTasksCommand(program: Command, context: CommandContext): void
         const task = requireStore(store, "The task database").addTask({
           ...input,
           workflow: options.workflow ? "on" : "off",
+          qa,
         });
         return { text: `Added task ${task.id}: ${task.title}`, json: { task } };
       });
@@ -293,6 +307,29 @@ export function addTasksCommand(program: Command, context: CommandContext): void
       );
     });
   }
+
+  withCommonOptions(
+    tasks
+      .command("qa")
+      .description("Set whether automated QA runs for a task's changes: ask, on or off")
+      .argument("<id>", "task ID")
+      .argument("<state>", "ask, on or off"),
+    "luseen tasks qa 3 off",
+  ).action(async (given: string, state: string, options: TasksOptions) => {
+    const id = parseId(given, "task");
+    const qa = parseQa(state);
+    await withStore(options, "update", context, (store) => {
+      const records = requireStore(store, `Task ${id}`);
+      const before = records.getTask(id);
+      if (before === undefined) throw new UsageError(`Task ${id} doesn't exist.`);
+      const isChanged = before.qa !== qa;
+      const task = isChanged ? records.setQa(id, qa) : before;
+      const text = isChanged
+        ? `Automated QA is ${qa} for task ${id}.`
+        : `Automated QA was already ${qa} for task ${id}.`;
+      return { text, json: { task, isChanged } };
+    });
+  });
 
   withCommonOptions(
     tasks.command("remove").description("Delete a task permanently").argument("<id>", "task ID"),

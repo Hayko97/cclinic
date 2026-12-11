@@ -14,7 +14,7 @@ import { createProjectServer, runSessionLink } from "../../src/cli/mcp-command.j
 import { createReporter } from "../../src/cli/reporter.js";
 import { buildCanvas } from "../../src/core/canvas.js";
 import { answerPending, type WorkflowState } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const SPEC = "gui";
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -83,6 +83,7 @@ async function connect(root: string, answers: string[] | null = [], name = "test
   const asked: string[] = [];
   if (answers !== null)
     client.setRequestHandler(ElicitRequestSchema, (request) => {
+      if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
       asked.push(request.params.message);
       const next = answers.shift() ?? "cancel";
       return next === "cancel" ? { action: "cancel" } : { action: "accept", content: { answer: next } };
@@ -378,6 +379,9 @@ describe("QA: the end-files question as a card (FR-MCP-059, FR-MCP-061, FR-MCP-0
     const { root } = makeRepo("", { ".claude/settings.json": JSON.stringify({ hooks: { PostToolUse: [CARD_HOOK] } }) });
     const { call } = await connect(root, [], "claude-code");
     // No behaviour change, so no approval saves it as a task before the question (FR-MCP-069).
+    await call("workflow_begin", { changeType: "no-behaviour", spec: SPEC });
+    // FR-MCP-083: its QA question is answered first, as `luseen approve` would.
+    await answerWaiting(root, "yes");
     await call("workflow_begin", { changeType: "no-behaviour", spec: SPEC });
     await hook(root, "mcp__luseen__workflow_status");
     write(root, "a.ts");

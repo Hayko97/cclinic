@@ -14,6 +14,9 @@ export type TaskRole = (typeof TASK_ROLES)[number];
 /** FR-TASK-031: whether luseen's workflow applies to a task. */
 export const WORKFLOW_SWITCHES = ["on", "off"] as const;
 export type WorkflowSwitch = (typeof WORKFLOW_SWITCHES)[number];
+/** FR-TASK-034: whether automated QA runs for a task's changes, or the user is asked when one starts. */
+export const TASK_QA_STATES = ["ask", "on", "off"] as const;
+export type TaskQa = (typeof TASK_QA_STATES)[number];
 
 export const ROADMAP_STATUSES = ["planned", "in-progress", "done"] as const;
 export type RoadmapStatus = (typeof ROADMAP_STATUSES)[number];
@@ -52,6 +55,8 @@ export interface Task {
   readonly role: TaskRole;
   /** FR-TASK-031 */
   readonly workflow: WorkflowSwitch;
+  /** FR-TASK-034 */
+  readonly qa: TaskQa;
 }
 
 /** FR-TASK-030: a task an automated run adds for a failing task (automated-mode FR-AUTO-051). */
@@ -87,6 +92,8 @@ export type TaskInput = z.input<typeof taskInputSchema> & {
   readonly origin?: TaskOrigin;
   /** FR-TASK-033 */
   readonly workflow?: WorkflowSwitch;
+  /** FR-TASK-036 */
+  readonly qa?: TaskQa;
 };
 
 /** A whole approved plan, saved by `luseen plan` in one transaction (FR-TASK-027). */
@@ -169,9 +176,14 @@ function workflowText(task: Task): string {
   return task.workflow === "off" ? " (workflow off)" : "";
 }
 
+/** FR-TASK-036 */
+function qaText(task: Task): string {
+  return task.qa === "ask" ? "" : ` (QA ${task.qa})`;
+}
+
 function taskLine(task: Task): string {
   const spec = task.spec === null ? "" : ` (spec: ${task.spec})`;
-  return `  #${task.id} [${task.status}] ${task.title}${spec}${dependencyText(task)}${workflowText(task)}`;
+  return `  #${task.id} [${task.status}] ${task.title}${spec}${dependencyText(task)}${workflowText(task)}${qaText(task)}`;
 }
 
 /** Tasks arrive in roadmap order from the store (FR-TASK-007). */
@@ -196,6 +208,7 @@ export function renderTask(task: Task, milestone: Milestone | undefined): string
     `  Depends on: ${dependsOn}`,
     `  Role: ${task.role}`,
     `  Workflow: ${task.workflow}`,
+    `  QA: ${task.qa}`,
     `  Added by: ${addedByText(task)}`,
     `  Created: ${task.createdAt}`,
     `  Updated: ${task.updatedAt}`,

@@ -15,7 +15,7 @@ import { switchTask } from "../../src/cli/tasks-command.js";
 import { switchProject } from "../../src/cli/workflow-switch-command.js";
 import { SettingsFileError } from "../../src/core/errors.js";
 import type { WorkflowState } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const SPEC = "gui";
 const CARD_HOOK = {
@@ -97,6 +97,7 @@ async function connect(root: string, answers: string[] = [], options: { name?: s
   const asked: string[] = [];
   if (options.elicitation !== false)
     client.setRequestHandler(ElicitRequestSchema, (request) => {
+      if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
       asked.push(request.params.message);
       const next = answers.shift() ?? "cancel";
       return next === "cancel" ? { action: "cancel" } : { action: "accept", content: { answer: next } };
@@ -208,7 +209,7 @@ describe("QA: the project's switch", () => {
 });
 
 describe("QA: the v2 database upgrade", () => {
-  it("FR-TASK-031: a version 2 database written to gains the origin and workflow columns at version 4", () => {
+  it("FR-TASK-031: a version 2 database written to gains the origin, workflow and QA columns at version 5", () => {
     const root = makeTempFolder();
     const tool = path.join(root, ".luseen");
     writeProject(root, { ".luseen/sdd/README.md": "# SDD\n" });
@@ -229,7 +230,7 @@ describe("QA: the v2 database upgrade", () => {
     expect(updated?.setWorkflow(1, "off").workflow).toBe("off");
     updated?.close();
     const check = new DatabaseSync(file);
-    expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     check.close();
   });
 });

@@ -128,12 +128,17 @@ async function readState(file: string): Promise<WorkflowState | undefined> {
 }
 
 /**
- * FR-MCP-010, FR-MCP-072: a field still at its default is left out, so a luseen from before it, such as another
+ * FR-MCP-010, FR-MCP-072, FR-MCP-085: a field still at its default is left out, so a luseen from before it, such as another
  * session's server, can still read the state while versions overlap.
  */
 function withoutDefaults(state: WorkflowState): Partial<WorkflowState> {
-  const { title, isTaskAdded, ...rest } = state;
-  return { ...rest, ...(title === null ? {} : { title }), ...(isTaskAdded ? { isTaskAdded } : {}) };
+  const { title, isTaskAdded, qa, ...rest } = state;
+  return {
+    ...rest,
+    ...(title === null ? {} : { title }),
+    ...(isTaskAdded ? { isTaskAdded } : {}),
+    ...(qa === "on" ? {} : { qa }),
+  };
 }
 
 async function writeState(file: string, state: WorkflowState): Promise<void> {

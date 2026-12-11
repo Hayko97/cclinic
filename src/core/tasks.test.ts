@@ -44,6 +44,7 @@ const task = (id: number, extra: Partial<Task> = {}): Task => ({
   addedForTask: null,
   role: "developer",
   workflow: "on",
+  qa: "ask",
   ...extra,
 });
 

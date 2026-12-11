@@ -10,7 +10,7 @@ import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import { createProjectServer } from "../../src/cli/mcp-command.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import type { WorkflowState } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const SPEC = "gui";
 const context = {
@@ -94,7 +94,8 @@ afterEach(async () => {
 async function connect(root: string, answers: string[]) {
   const server = await createProjectServer({ dir: root, approver: "user" }, context);
   const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
-  client.setRequestHandler(ElicitRequestSchema, () => {
+  client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     const next = answers.shift() ?? "cancel";
     return next === "cancel" ? { action: "cancel" } : { action: "accept", content: { answer: next } };
   });

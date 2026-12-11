@@ -11,7 +11,7 @@ import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import { createProjectServer, runSessionLink } from "../../src/cli/mcp-command.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import type { WorkflowState } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
 const SPEC = "gui";
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -75,6 +75,7 @@ async function connect(root: string, answers: string[] = []) {
   const client = new Client({ name: "test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
   const asked: { message: string; titles: unknown }[] = [];
   client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     if (!("requestedSchema" in request.params)) throw new Error("Expected a form question");
     const field = request.params.requestedSchema.properties["answer"];
     asked.push({

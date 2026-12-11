@@ -58,7 +58,7 @@ import {
   userPartOf,
   type PlanQuestion,
 } from "./planning.js";
-import { idSchema, specNameSchema, TASK_LIMITS, textSchema, titleSchema } from "./tasks.js";
+import { idSchema, specNameSchema, TASK_LIMITS, TASK_QA_STATES, textSchema, titleSchema } from "./tasks.js";
 
 export interface GuiRequest {
   readonly method: string;
@@ -587,7 +587,11 @@ export const jobRequestSchema = z.discriminatedUnion("command", [
     dependsOn: z.array(idSchema).max(GUI_MAX_DEPENDENCIES).default([]),
     // FR-GUI-105
     workflow: z.boolean().default(true),
+    // FR-GUI-113
+    qa: z.enum(TASK_QA_STATES).default("ask"),
   }),
+  // FR-GUI-112: a task's automated QA switch.
+  z.strictObject({ command: z.literal("tasks-qa"), id: idSchema, qa: z.enum(TASK_QA_STATES) }),
   // FR-GUI-103: the project's workflow switch.
   z.strictObject({ command: z.enum(["enable", "disable"]) }),
   z.strictObject({ command: z.enum(["tasks-depend", "tasks-undepend"]), id: idSchema, on: idSchema }),
@@ -692,6 +696,7 @@ export function jobArgs(request: JobRequest): string[] {
         ...(request.spec === undefined ? [] : [`--spec=${request.spec}`]),
         ...request.dependsOn.map((id) => `--depends-on=${id}`),
         ...(request.workflow ? [] : ["--no-workflow"]),
+        ...(request.qa === "ask" ? [] : [`--qa=${request.qa}`]),
         "--json",
       ];
     case "enable":
@@ -706,6 +711,8 @@ export function jobArgs(request: JobRequest): string[] {
     case "tasks-disable":
     case "tasks-remove":
       return ["tasks", request.command.slice(TASKS_PREFIX.length), String(request.id), "--json"];
+    case "tasks-qa":
+      return ["tasks", "qa", String(request.id), request.qa, "--json"];
     case "milestone-remove":
       return ["tasks", "milestone", "remove", String(request.id), "--json"];
     case "roadmap-remove":

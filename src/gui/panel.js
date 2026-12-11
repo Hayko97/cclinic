@@ -359,6 +359,31 @@ function workflowSwitch(task) {
   return element("label", { className: "switch" }, input, " Workflow");
 }
 
+const QA_LABELS = { ask: "Ask each time", on: "On", off: "Off" };
+
+/** FR-GUI-112: the task's automated QA switch; a failed change goes back to the task's saved state. */
+function qaChoice(task) {
+  const select = element(
+    "select",
+    {
+      "data-focus": "task-qa",
+      onChange: async () => {
+        select.disabled = true;
+        const result = await runAndReport(
+          { command: "tasks-qa", id: task.id, qa: select.value },
+          `Automated QA for task #${task.id}: ${QA_LABELS[select.value]}.`,
+        );
+        if (!result.isDone) select.value = task.qa;
+        select.disabled = false;
+      },
+    },
+    ...Object.entries(QA_LABELS).map(([value, label]) =>
+      element("option", { value, selected: task.qa === value }, label),
+    ),
+  );
+  return element("label", { className: "qa-choice" }, "Automated QA ", select);
+}
+
 function taskActions(task) {
   const actions = element("div", { className: "actions" });
   if (task.status !== "in-progress" && task.status !== "done")
@@ -1153,6 +1178,7 @@ function renderTask(task) {
     runQuestion(task),
     taskActions(task),
     workflowSwitch(task),
+    qaChoice(task),
     runSection(task),
     attempts(task),
     steps(task),
@@ -1210,6 +1236,8 @@ export function startAddTask() {
       dependsOn,
       // FR-GUI-105
       workflow: data.get("workflow") !== null,
+      // FR-GUI-113
+      qa: data.get("qa"),
     };
     // One add at a time: a second click while it runs would add the task twice.
     const submit = form.querySelector('button[type="submit"]');

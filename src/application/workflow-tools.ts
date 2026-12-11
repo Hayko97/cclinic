@@ -28,6 +28,7 @@ import {
   taskInputSchema,
   type Task,
   type TaskInput,
+  type TaskQa,
   type TaskStatus,
   type WorkflowSwitch,
 } from "../core/tasks.js";
@@ -46,6 +47,7 @@ import {
   advanceInputSchema,
   answerChoices,
   applyAnswer,
+  type ChangeQa,
   autoStatusInputSchema,
   beginChange,
   beginInputSchema,
@@ -66,6 +68,8 @@ import {
   isNotesAnswer,
   isOpenChange,
   linkAddedTask,
+  qaOffRefusal,
+  qaQuestion,
   qaReportInputSchema,
   refinedTask,
   recordBlockReason,
@@ -86,6 +90,7 @@ import {
   taskIdInputSchema,
   tasksListInputSchema,
   taskToAdd,
+  withChangeQa,
   withPending,
   workflowSwitchInputSchema,
   type AnswerChoice,
@@ -127,6 +132,8 @@ export interface TaskRecords {
   addTask(input: TaskInput): Task;
   setStatus(id: number, status: TaskStatus): Task;
   refineTask(id: number, refined: { readonly description: string; readonly spec: string }): Task;
+  /** FR-MCP-084 */
+  setQa(id: number, qa: TaskQa): Task;
 }
 
 export interface RunSummary {
@@ -212,6 +219,17 @@ const CARD_NOT_CONFIRMED =
 const NO_INPUT = advanceInputSchema.pick({});
 /** These settle the open change themselves, which records its files (FR-MCP-064). */
 const SETTLING_TOOLS: readonly string[] = ["workflow_status", "workflow_begin"];
+/** FR-MCP-083: tools that would move or question the change, so they ask a waiting QA question first. */
+const QA_WAITING_TOOLS: readonly string[] = [
+  "workflow_advance",
+  "workflow_skip",
+  "workflow_reset",
+  "workflow_resume",
+  "qa_handoff",
+  "qa_report",
+  "review_report",
+  "preview_start",
+];
 /** FR-MCP-077: refused while the project's workflow is off. */
 const GATED_TOOLS: readonly string[] = [
   "workflow_begin",
@@ -656,6 +674,67 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     return refused(SWITCH_IN_TERMINAL);
   };
 
+  /** FR-MCP-083: the task's title, or the change's. */
+  const qaSubject = (state: WorkflowState): string => {
+    const taskId = state.taskId;
+    const task = taskId === null ? undefined : ports.useTasks("read", (tasks) => tasks?.getTask(taskId));
+    return task?.title ?? state.title ?? `spec "${state.spec}"`;
+  };
+
+  /** FR-MCP-083, FR-MCP-084: the change's QA from the user's answer; a declined or unasked question keeps it on. */
+  const askChangeQa = async (state: WorkflowState): Promise<Reply> => {
+    const pending = { kind: "qa", gate: null, step: null, reason: null } as const;
+    const asked = {
+      question: qaQuestion(qaSubject(state)),
+      answers: CONFIRM_ANSWERS,
+      choices: answerChoices(pending, CONFIRM_ANSWERS),
+    };
+    let answer: string | undefined;
+    if (await ports.isCardMode()) {
+      const answered = await askUser(state, pending, asked);
+      if (isReply(answered)) return answered;
+      answer = answered.answer;
+    } else {
+      const reply = await ports.askUser({ ...asked, isNotesAsked: false });
+      if (reply.kind === "answered") answer = reply.answer;
+    }
+    const cleared = { ...state, pending: null };
+    if (answer === undefined) return startWithQa(cleared, "on", false);
+    return startWithQa(cleared, answer === "no" ? "off" : "on", true);
+  };
+
+  /** FR-MCP-084: the change takes its QA, and an answer goes on its task too, so the task isn't asked again. */
+  const startWithQa = async (state: WorkflowState, qa: ChangeQa, isAnswered: boolean): Promise<Reply> => {
+    const started = withChangeQa(state, qa, ports.now());
+    await ports.states.save(started);
+    const taskId = started.taskId;
+    const saved =
+      taskId === null || !isAnswered
+        ? undefined
+        : trackTask(() => ports.useTasks("update", (tasks) => requireTasks(tasks, taskId).setQa(taskId, qa)));
+    const taskNote = typeof saved === "string" ? ` The task's QA switch couldn't be saved: ${saved}` : "";
+    return ok(`Started ${describeChange(started)}. Automated QA is ${qa} for this change.${taskNote}`, {
+      change: summarizeState(started),
+    });
+  };
+
+  /**
+   * FR-MCP-088: a QA switch changed on the open change's task applies to the change at the next tool call, while the
+   * change is at spec, implement or qa. What to tell the agent, if anything changed.
+   */
+  const applyTaskQa = async (): Promise<string | undefined> => {
+    const state = await findOpen();
+    const taskId = state?.taskId ?? null;
+    if (state === undefined || taskId === null || state.approverMode !== "user" || state.pending?.kind === "qa")
+      return undefined;
+    const qa = ports.useTasks("read", (tasks) => tasks?.getTask(taskId))?.qa;
+    if (qa === undefined || qa === "ask") return undefined;
+    const switched = withChangeQa(state, qa, ports.now());
+    if (switched === state) return undefined;
+    await ports.states.save(switched);
+    return `Automated QA was turned ${qa} for change ${state.key}, from task ${taskId}'s QA switch.`;
+  };
+
   const toolList: WorkflowTool[] = [
     {
       name: WORKFLOW_STATUS_TOOL,
@@ -718,13 +797,16 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       inputSchema: beginInputSchema,
       run: async (input) => {
         const parsed = beginInputSchema.parse(input);
+        let task: Task | undefined;
         if (parsed.taskId !== undefined) {
           const taskId = parsed.taskId;
-          const task = ports.useTasks("read", (tasks) => tasks?.getTask(taskId));
+          task = ports.useTasks("read", (tasks) => tasks?.getTask(taskId));
           if (task === undefined) return refused(`Task ${taskId} doesn't exist.`);
           if (task.workflow === "off") return refused(taskOffMessage(taskId));
         }
         const open = await settleOpen();
+        // FR-MCP-083: called again for the change that just started, to record its QA answer.
+        if (open?.state.pending?.kind === "qa") return askChangeQa(open.state);
         if (open !== undefined) {
           const ended = await endForBegin(open);
           if (ended !== true) return ended;
@@ -739,7 +821,10 @@ export function createWorkflowTools(ports: WorkflowPorts): {
           filesAtStart: (await ports.readWorkSince(null))?.uncommittedFiles ?? null,
         });
         await ports.states.save(state);
-        return ok(`Started ${describeChange(state)}.`, { change: summarizeState(state) });
+        // FR-MCP-089: automated runs always run QA.
+        if (ports.approverMode !== "user")
+          return ok(`Started ${describeChange(state)}.`, { change: summarizeState(state) });
+        return task === undefined || task.qa === "ask" ? askChangeQa(state) : startWithQa(state, task.qa, false);
       },
     },
     {
@@ -934,6 +1019,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       inputSchema: NO_INPUT,
       run: () =>
         withOpen(async (state) => {
+          if (state.qa === "off") return refused(qaOffRefusal(state.taskId));
           const files = await Promise.all(
             Object.values(SPEC_FILES).map(async (file) => ({
               file,
@@ -949,7 +1035,11 @@ export function createWorkflowTools(ports: WorkflowPorts): {
         "Records one QA run: passed, and the failing test cases. A failure sends the change back to implement for a fix. At most 3 runs per change.",
       inputSchema: qaReportInputSchema,
       run: (input) =>
-        withOpen(async (state) => save(recordQaRun(state, qaReportInputSchema.parse(input), ports.now()))),
+        withOpen(async (state) =>
+          state.qa === "off"
+            ? refused(qaOffRefusal(state.taskId))
+            : save(recordQaRun(state, qaReportInputSchema.parse(input), ports.now())),
+        ),
     },
     {
       name: "review_report",
@@ -1026,10 +1116,26 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       }
       // Recording files is a side job, so it never stops the tool the agent called.
       if (!SETTLING_TOOLS.includes(tool.name)) await trackOpenFiles().catch(() => undefined);
-      return tool.run(input);
+      // FR-MCP-083: a waiting QA question is answered before the change moves, so another question can't replace it.
+      if (QA_WAITING_TOOLS.includes(tool.name)) {
+        const open = await findOpen();
+        if (open?.pending?.kind === "qa") return askChangeQa(open);
+      }
+      // Applying a task's QA switch is a side job too: if the task or the change can't be read or saved, the tool
+      // still runs, and the switch applies at a later call.
+      const qaNote = await applyTaskQa().catch(() => undefined);
+      const reply = await tool.run(input);
+      return qaNote === undefined ? reply : withNote(reply, qaNote);
     },
   }));
   return { tools, resources };
+}
+
+/** Puts a note before the reply's message, or adds it when the reply has none. */
+function withNote(reply: Reply, note: string): Reply {
+  const parsed = JSON.parse(reply.text) as Record<string, unknown>;
+  const message = typeof parsed["message"] === "string" ? `${note} ${parsed["message"]}` : note;
+  return { ...reply, text: JSON.stringify({ ...parsed, message }) };
 }
 
 function requireTasks(tasks: TaskRecords | undefined, id: number): TaskRecords {

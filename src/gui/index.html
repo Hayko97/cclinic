@@ -493,6 +493,14 @@
         <label>Spec <input name="spec" placeholder="Optional, such as auth" /></label>
         <label>Depends on <input name="dependsOn" placeholder="Task IDs, such as 2, 5" /></label>
         <label class="switch"><input name="workflow" type="checkbox" checked /> Use luseen's workflow</label>
+        <label
+          >Automated QA
+          <select name="qa">
+            <option value="ask" selected>Ask each time</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select></label
+        >
         <p id="add-task-error" class="error" role="alert"></p>
         <div class="actions">
           <button id="add-task-cancel" type="button">Cancel</button>

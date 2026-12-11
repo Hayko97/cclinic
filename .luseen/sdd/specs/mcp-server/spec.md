@@ -26,7 +26,7 @@ begin → spec ─[G1 spec approved]→ implement → qa ─[G2 QA passed]→ re
 | Gate | Passes when | Manual: who answers | Auto: who answers |
 |---|---|---|---|
 | G1 spec approved | The spec's three files exist and the approver approves them | User: `approve`, `refine` or `review-doc` | PM agent: `approve` or `refine` |
-| G2 QA passed | The latest QA run passed, within 3 runs | QA agent, through `qa_report` | QA agent started by the server |
+| G2 QA passed | The latest QA run passed, within 3 runs, or the change's QA is off (FR-MCP-085) | QA agent, through `qa_report` | QA agent started by the server |
 | G3 review approved | The latest code review's verdict is `approve`, within 3 reviews, and QA passed after the last fix | Reviewer, through `review_report` | Reviewer agent started by the server |
 | G4 preview tried | `preview_start` ran for this change, whatever its result | The server | Skipped and recorded |
 | G5 change approved | The approver approves the finished change | User: `approve` or `request changes` | PM agent: `approve` or `changes` |
@@ -169,6 +169,8 @@ FR-MCP-057's labels. The value in the first column is what's recorded.
 | End (own files) | `task` | Save it as a task | A task records what's left and its files; the new change starts. |
 | End (own files) | `yes` | End it, leave the files | Its files stay uncommitted and are reported until committed. |
 | End (own files) | `no` | Keep it | The new change isn't started. |
+| QA | `yes` | Run automated QA | A QA agent tests the change against the spec before the code review. |
+| QA | `no` | Skip it, I'll test by hand | The change goes from implement to the code review, and you test it by hand at the preview. |
 
 ### Turning the workflow off
 
@@ -183,6 +185,20 @@ The user can turn luseen's workflow off for the whole project, or for one task. 
 | FR-MCP-079 | Each task must have a workflow switch, `on` by default (task-tracking FR-TASK-031). `tasks_list`, `task_get`, `task_next` and `task_start` must return each task's `workflow`. For a task whose workflow is `off`, `task_start` must set it `in-progress` as before, and its reply must tell the agent that the workflow is off for this task: do the work directly, with no spec, QA, review, preview or approval steps, then call `task_done`. `workflow_begin` with that task's ID must be refused with that same message, and change nothing. | confirmed | `src/application/workflow-tools.ts` task_start, workflow_begin, `test/integration/workflow-switch.test.ts`, `user request 2026-12-02` |
 | FR-MCP-080 | `task_done` must take a task ID and set the task `done`, as `luseen tasks done` does, only when the project's workflow is off or the task's workflow is off, and no open change is linked to the task. Otherwise it must be refused, saying that a task with the workflow on becomes `done` through its change (FR-MCP-013), and change nothing. With `--approver pm-agent`, `task_done` must be refused, as `luseen auto` finishes such a task from its developer's reply (automated-mode FR-AUTO-063). | confirmed | `src/application/workflow-tools.ts` task_done, `test/integration/workflow-switch.test.ts`, `user request 2026-12-02` |
 | FR-MCP-081 | `workflow_switch` must take `enabled` (true or false) and an optional `taskId`. Without `taskId` it must switch the project (FR-MCP-075); with it, that task. Turning a switch on must need no confirmation. Turning one off must, in manual mode, ask the user (`Turn it off` or `Keep it on`, naming the project or the task) and record it only on `Turn it off`: on a card while a change is open and the project's workflow is on, since card answers are kept on the open change, and otherwise by MCP elicitation. When the host can't ask, it must be refused, telling the agent to ask the user to run `luseen disable` or `luseen tasks disable <id>`, or use the GUI; with `--approver pm-agent`, it must be refused. Turning a task off must be refused, naming the change or run, while an open change is linked to the task or a `luseen auto` run is working on it. Setting a switch to the state it already has must succeed and say so, with nothing written. The reply must give the switch's new state. | confirmed | `src/application/workflow-tools.ts` workflow_switch, `src/cli/tasks-command.ts` `switchTask`, `test/integration/workflow-switch.test.ts`, `user request 2026-12-02` |
+### Turning automated QA off
+
+The user can turn automated QA off for one task, so they test the change by hand instead. luseen asks at the start of every change typed in a prompt, unless the change's task already has its QA switch set. With QA off, the change goes from `implement` to the code review with no QA run, and the user tests it by hand at the preview.
+
+| ID | Requirement | Status | Evidence |
+|---|---|---|---|
+| FR-MCP-082 | Each task must have a QA switch, `ask` by default, `on` or `off` (task-tracking FR-TASK-034). `tasks_list`, `task_get`, `task_next` and `task_start` must return each task's `qa`. | confirmed | `src/core/tasks.ts` `TASK_QA_STATES`, `src/adapters/storage/task-store.ts` `QA_COLUMN`, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11` |
+| FR-MCP-083 | In manual mode, `workflow_begin` must start the change and, when the change has no task or its task's QA switch is `ask`, reply `ask-user` with a card holding one question, "Run automated QA for <subject>?", where <subject> is the task's title or the change's `title`, with the answers `yes` and `no` ("Answer labels"). It must ask this after FR-MCP-051's or FR-MCP-067's question, once the new change has started, and keep it as the change's waiting question. When the agent calls `workflow_begin` again while that question is waiting, the server must record the answer and must not start another change. | confirmed | `src/application/workflow-tools.ts` `askChangeQa`, workflow_begin, `src/core/workflow.ts` `qaQuestion`, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11` |
+| FR-MCP-084 | On `yes` to FR-MCP-083's question, or when the host can't ask, or the question is declined or cancelled, the change's QA must be `on`. On `no`, it must be `off`. When the change has a task, the answer must be saved as the task's QA switch (`on` or `off`), so the task isn't asked again. When a change with no task is saved as a task (FR-MCP-069), the new task's QA switch must be the change's QA. A task whose QA switch is `on` or `off` must not be asked: the change takes the task's QA. | confirmed | `src/application/workflow-tools.ts` `askChangeQa`, `startWithQa`, `src/core/workflow.ts` `taskToAdd`, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11` |
+| FR-MCP-085 | A change whose QA is `off` must record a skip of `qa` with the reason "Automated QA is off: the user tests this change by hand.", so G2 passes without a QA run (FR-MCP-026's skip, with no extra question). The change state must save `qa` only while it is `off`, as FR-MCP-074 does for new fields. | confirmed | `src/core/workflow.ts` `withChangeQa`, `QA_OFF_REASON`, `src/adapters/storage/workflow-store.ts` `withoutDefaults`, `src/core/workflow.test.ts`, `user request 2026-12-11` |
+| FR-MCP-086 | While a change's QA is `off`, `qa_handoff` and `qa_report` must be refused, saying automated QA is off for this change and that the user can turn it on with `luseen tasks qa <id> on` or in the GUI, and must change nothing. The reply of `workflow_advance` to `qa` must tell the agent not to run QA and to advance to `review`. | confirmed | `src/core/workflow.ts` `qaOffRefusal`, `enterStep`, `src/application/workflow-tools.ts` qa_handoff, qa_report, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11` |
+| FR-MCP-087 | While a change's QA is `off`, the reply of `workflow_advance` to `preview` must tell the agent to give the user steps to test by hand every test case in the spec's `verification.md` that covers a requirement the change touched, not only the `manual` ones. The G5 question must show "QA: off, tested by hand" in place of FR-MCP-055's QA line. | confirmed | `src/core/workflow.ts` `enterStep`, `resultLines`, `test/integration/task-qa-switch.test.ts`, `src/core/workflow.test.ts`, `user request 2026-12-11` |
+| FR-MCP-088 | When the QA switch of the open change's task is changed (task-tracking FR-TASK-035, gui FR-GUI-112) while the change is at `spec`, `implement` or `qa`, the next luseen tool call must apply it to the change: to `off`, add FR-MCP-085's skip; to `on`, remove that skip, so G2 needs a passing QA run again. Its reply must say the change's QA was turned on or off. Once the change is past `qa`, a change of the switch must apply only to later changes. `ask` must change nothing on an open change. | confirmed | `src/application/workflow-tools.ts` `applyTaskQa`, `src/core/workflow.ts` `withChangeQa`, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11` |
+| FR-MCP-089 | With `--approver pm-agent`, `workflow_begin` must not ask FR-MCP-083's question, and the change's QA must be `on` whatever the task's QA switch says. | confirmed | `src/application/workflow-tools.ts` workflow_begin, `test/integration/task-qa-switch.test.ts`, `user request 2026-12-11`, `.luseen/sdd/open-questions.md` (QA switch in auto runs) |
 
 ## Changes to other specs
 
@@ -199,6 +215,9 @@ These specs were refined with this one:
 - [automated-mode](../automated-mode/spec.md): `luseen auto` refuses to start while the project's workflow is off (FR-AUTO-062), and runs a task whose workflow is off without spec review, QA or reviews (FR-AUTO-063).
 - [agent-instructions](../agent-instructions/spec.md): `AGENTS.md` tells agents what to do when the workflow is off (FR-INSTR-048), and never to turn it off unless the user asks (FR-INSTR-049).
 - [gui](../gui/spec.md): a project switch in the top bar (FR-GUI-103), a task switch in the task panel with a badge on the card (FR-GUI-104), and a workflow choice when adding a task (FR-GUI-105).
+- [task-tracking](../task-tracking/spec.md): each task has a QA switch (FR-TASK-034), set with `luseen tasks qa` (FR-TASK-035) and at `tasks add` (FR-TASK-036).
+- [gui](../gui/spec.md): an "Automated QA" choice in the task panel with a "QA off" badge (FR-GUI-112), and in the add-task form (FR-GUI-113).
+- [agent-instructions](../agent-instructions/spec.md): `AGENTS.md` tells agents what to do when QA is off, with and without the MCP tools (FR-INSTR-050).
 
 ## Edge cases
 
@@ -234,6 +253,12 @@ These specs were refined with this one:
 - The agent calls `workflow_switch` with `enabled: false` on its own: the user is asked on a card first, and `Keep it on` changes nothing.
 - A task is turned off while it's the open change's task: refused, naming the change; `workflow_reset` first, then turn it off.
 - `task_done` for a task with the workflow on, while the project's workflow is on: refused, naming G5.
+- The user answers "Skip it, I'll test by hand" for a change with no task: G1's approval saves the task with QA `off`, and its next change isn't asked.
+- The user cancels the QA card: QA stays on, as if they had answered `yes`.
+- The QA card is waiting and the agent calls `workflow_advance`, `workflow_skip` or another tool that moves the change, instead of `workflow_begin`: the same card is returned and the change doesn't move; once answered, that call records the answer.
+- QA is taking too long at `qa`, and the user runs `luseen tasks qa 5 off`: the next tool call skips QA for the open change, keeping the QA runs already recorded, and the agent advances to `review`.
+- QA is off, then the code review returns `changes`: the change goes back to `implement` and on to the review again, still with no QA run.
+- A `no-behaviour` change: the QA question is asked too; with `no`, neither QA nor the full checks run as a QA step.
 
 ## Non-goals
 

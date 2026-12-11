@@ -11,7 +11,13 @@ import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js"
 import { createProjectServer, runSessionLink } from "../../src/cli/mcp-command.js";
 import { createReporter } from "../../src/cli/reporter.js";
 import { answerPending, beginChange, linkSession, stateKey, withPending } from "../../src/core/workflow.js";
-import { makeTempFolder, writeProject } from "../support/helpers.js";
+import {
+  makeTempFolder,
+  writeProject,
+  isQaStartQuestion,
+  RUN_QA_ANSWER,
+  runQaOnWaitingCard,
+} from "../support/helpers.js";
 
 const SPEC = "user-login";
 const CARD_HOOK = {
@@ -60,6 +66,7 @@ async function connect(root: string, name = "claude-code") {
   const client = new Client({ name, version: "2.1.332" }, { capabilities: { elicitation: {} } });
   const elicited: string[] = [];
   client.setRequestHandler(ElicitRequestSchema, (request) => {
+    if (isQaStartQuestion(request)) return RUN_QA_ANSWER;
     elicited.push(request.params.message);
     return { action: "accept", content: { answer: "approve" } };
   });
@@ -76,6 +83,8 @@ async function connect(root: string, name = "claude-code") {
     } catch {
       body = { message: text };
     }
+    // FR-MCP-083: tests not about the QA question run automated QA, so their cards come next.
+    if (tool === "workflow_begin" && (await runQaOnWaitingCard(root))) return call(tool, args);
     return { ...body, isError: result.isError === true };
   };
   return { call, elicited };
