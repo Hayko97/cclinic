@@ -14,6 +14,8 @@ The user describes what they want in their own words and can attach images and d
 
 Roadmaps, milestones, tasks and dependencies are stored as described in [task-tracking](../task-tracking/spec.md). The PM's planning instructions are the `product-engineer` skill in [agent-skills](../agent-skills/spec.md). The planning tools are served by [mcp-server](../mcp-server/spec.md). The GUI's Plan panel is part of [gui](../gui/spec.md), and uses its existing design system in both the light and dark themes.
 
+A new-project session also records when it enters each phase, in `project.phaseStartedAt`, for the process pane ([process-pane](../process-pane/spec.md) FR-PANE-022).
+
 ## Flow
 
 1. The user starts planning: `luseen plan` (or `--task`), New roadmap or Plan a task in the GUI, or asking Claude Code to plan a roadmap. They pick a new roadmap, an existing roadmap to extend, or a single task. Or they continue an earlier planning session.

@@ -12,7 +12,7 @@ Test cases for automation testers. Start each automated test's name with its `TC
 
 | ID | Covers | Level | Given | When | Then |
 |---|---|---|---|---|---|
-| TC-PLUG-001 | FR-PLUG-001 | integration | The repository | Read `.claude-plugin/marketplace.json` | `name` is `luseen`, `owner.name` is `Hayko97`, and `plugins` is one entry with `name` `luseen`, `source` `./plugins/luseen` and a non-empty `description` |
+| TC-PLUG-001 | FR-PLUG-001 | integration | The repository | Read `.claude-plugin/marketplace.json` | `name` is `luseen`, `owner.name` is `Hayko97`, and `plugins` is two entries, first `name` `luseen`, `source` `./plugins/luseen` and a non-empty `description`, then `luseen-pane` |
 | TC-PLUG-002 | FR-PLUG-002 | integration | The repository | Read `plugins/luseen/.claude-plugin/plugin.json` and `package.json` | `name` is `luseen`; `version`, `description`, `author`, `homepage`, `repository` and `license` equal `package.json`'s |
 | TC-PLUG-003 | FR-PLUG-003 | manual | `claude` installed | Run `claude plugin validate --strict .` and `claude plugin validate --strict plugins/luseen` | Both exit 0 |
 | TC-PLUG-004 | FR-PLUG-004 | integration | The repository | List `plugins/luseen/` and read `plugin.json` | There is no `.mcp.json` anywhere under `plugins/luseen/`, and `plugin.json` has no `mcpServers` key |

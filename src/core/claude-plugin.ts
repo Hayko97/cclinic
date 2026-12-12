@@ -21,6 +21,13 @@ import {
   PACKAGE_RUNNER_YES_FLAG,
   PM_AGENT_NAME,
 } from "./constants/plugin.js";
+import {
+  PANE_PLUGIN_DESCRIPTION,
+  PANE_PLUGIN_FOLDER,
+  PANE_PLUGIN_NAME,
+  PANE_REPOSITORY_PLACEHOLDER,
+  PANE_VERSION_PLACEHOLDER,
+} from "./constants/process.js";
 import { JSON_INDENT } from "./constants/terminal.js";
 import { CLAUDE_SETTINGS_FILE, MCP_CONFIG_FILE, MCP_SERVER_NAME } from "./constants/workflow.js";
 import {
@@ -131,7 +138,10 @@ const NO_HASH = (): string => "";
  * Every file of the plugin and its marketplace, by path from the repository root (FR-PLUG-012). It has no MCP server or
  * hooks (FR-PLUG-004, FR-PLUG-005), and no `metadata` key in any frontmatter (FR-PLUG-016).
  */
-export function renderClaudePlugin(info: PackageInfo): ReadonlyMap<string, string> {
+export function renderClaudePlugin(
+  info: PackageInfo,
+  paneSources: ReadonlyMap<string, string> = new Map(),
+): ReadonlyMap<string, string> {
   const files = new Map<string, string>();
   const add = (relative: string, content: string): void => {
     files.set(`${PLUGIN_FOLDER}/${relative}`, content);
@@ -142,9 +152,13 @@ export function renderClaudePlugin(info: PackageInfo): ReadonlyMap<string, strin
       name: MARKETPLACE_NAME,
       description: MARKETPLACE_DESCRIPTION,
       owner: { name: MARKETPLACE_OWNER },
-      plugins: [{ name: PLUGIN_NAME, source: `./${PLUGIN_FOLDER}`, description: info.description }],
+      plugins: [
+        { name: PLUGIN_NAME, source: `./${PLUGIN_FOLDER}`, description: info.description },
+        { name: PANE_PLUGIN_NAME, source: `./${PANE_PLUGIN_FOLDER}`, description: PANE_PLUGIN_DESCRIPTION },
+      ],
     }),
   );
+  for (const [file, content] of renderPanePlugin(info, paneSources)) files.set(file, content);
   add(
     PLUGIN_MANIFEST_FILE,
     json({
@@ -170,5 +184,34 @@ export function renderClaudePlugin(info: PackageInfo): ReadonlyMap<string, strin
     withoutStamp(renderDesignerAgent(PLUGIN_DOCS_PATH, NO_HASH)),
   );
   add(`${PLUGIN_AGENTS_FOLDER}/${DEVOPS_AGENT_NAME}.md`, withoutStamp(renderDevopsAgent(PLUGIN_DOCS_PATH, NO_HASH)));
+  return files;
+}
+
+/**
+ * FR-PANE-001, FR-PANE-002, FR-PANE-005: the process pane's plugin, a mod kept apart from `luseen` so that one ships
+ * no hooks (FR-PLUG-005). Its sources name the luseen version they run as a placeholder, filled in here.
+ */
+function renderPanePlugin(info: PackageInfo, sources: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
+  const files = new Map<string, string>();
+  files.set(
+    `${PANE_PLUGIN_FOLDER}/${PLUGIN_MANIFEST_FILE}`,
+    json({
+      name: PANE_PLUGIN_NAME,
+      version: info.version,
+      description: PANE_PLUGIN_DESCRIPTION,
+      author: { name: info.author },
+      homepage: info.homepage,
+      repository: `https://github.com/${repositorySlug(info)}`,
+      license: info.license,
+      types: "./types/index.d.ts",
+    }),
+  );
+  for (const [relative, content] of sources)
+    files.set(
+      `${PANE_PLUGIN_FOLDER}/${relative}`,
+      content
+        .replaceAll(PANE_VERSION_PLACEHOLDER, info.version)
+        .replaceAll(PANE_REPOSITORY_PLACEHOLDER, repositorySlug(info)),
+    );
   return files;
 }

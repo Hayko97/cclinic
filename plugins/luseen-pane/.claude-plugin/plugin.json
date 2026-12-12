@@ -1,0 +1,12 @@
+{
+  "name": "luseen-pane",
+  "version": "0.1.6",
+  "description": "A live pane beside the chat that shows how luseen's agents work on each change, roadmap and planning session",
+  "author": {
+    "name": "Hayko97"
+  },
+  "homepage": "https://github.com/Hayko97/cclinic#readme",
+  "repository": "https://github.com/Hayko97/cclinic",
+  "license": "SEE LICENSE IN LICENSE",
+  "types": "./types/index.d.ts"
+}

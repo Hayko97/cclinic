@@ -45,11 +45,11 @@ function frontmatter(text: string): Record<string, string> {
 }
 
 describe("marketplace and manifest", () => {
-  it("TC-PLUG-001: the marketplace lists the one plugin in ./plugins/luseen", () => {
+  it("TC-PLUG-001: the marketplace lists luseen in ./plugins/luseen first, then the process pane (FR-PANE-001)", () => {
     const marketplace = readJson(path.join(REPO, ".claude-plugin/marketplace.json"));
     expect(marketplace).toMatchObject({ name: "luseen", owner: { name: "Hayko97" } });
     const plugins = marketplace["plugins"] as Record<string, string>[];
-    expect(plugins).toHaveLength(1);
+    expect(plugins.map((plugin) => plugin["name"])).toEqual(["luseen", "luseen-pane"]);
     expect(plugins[0]).toMatchObject({ name: "luseen", source: "./plugins/luseen" });
     expect(plugins[0]?.["description"]).not.toBe("");
   });
@@ -80,7 +80,8 @@ describe("what the plugin runs", () => {
 
   it("TC-PLUG-005: the plugin ships no hooks", async () => {
     const files = await buildPluginFiles(REPO);
-    expect([...files.keys()].filter((file) => file.includes("/hooks/") || file.endsWith("hooks.json"))).toEqual([]);
+    const own = [...files.keys()].filter((file) => file.startsWith("plugins/luseen/"));
+    expect(own.filter((file) => file.includes("/hooks/") || file.endsWith("hooks.json"))).toEqual([]);
     expect(existsSync(path.join(PLUGIN, "hooks"))).toBe(false);
     expect(manifest()).not.toHaveProperty("hooks");
   });
@@ -201,6 +202,9 @@ describe("generation", () => {
     expect(await findPluginDrift(copy, files)).toEqual([]);
     const bumped = await buildPluginFiles(REPO, { ...info, version: "99.0.0" });
     expect(await findPluginDrift(copy, bumped)).toEqual([
+      "plugins/luseen-pane/.claude-plugin/plugin.json",
+      "plugins/luseen-pane/hooks/register.test.tsx",
+      "plugins/luseen-pane/hooks/register.tsx",
       "plugins/luseen/.claude-plugin/plugin.json",
       "plugins/luseen/skills/gui/SKILL.md",
       "plugins/luseen/skills/init/SKILL.md",

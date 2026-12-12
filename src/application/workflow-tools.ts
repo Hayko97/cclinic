@@ -1,4 +1,5 @@
 /** The MCP server's tools and resources: the change workflow and the tasks (spec: mcp-server). */
+import { qaHandoffEvent, type ChangeEvent } from "../core/change-events.js";
 import { REVIEWS_FOLDER, SPEC_FILES, SPECS_FOLDER_NAME } from "../core/constants/paths.js";
 import { NOT_SET_UP_MESSAGE } from "../core/constants/plugin.js";
 import {
@@ -169,6 +170,8 @@ export interface WorkflowPorts {
     listEnded(): Promise<readonly WorkflowState[]>;
     keepEnded(key: string): Promise<void>;
     removeEnded(state: WorkflowState): Promise<void>;
+    /** FR-PANE-019: records an event that changes no state; without it, none is recorded. */
+    recordEvent?(key: string, event: ChangeEvent): Promise<void>;
   };
   useTasks<T>(mode: "read" | "update" | "create", run: (tasks: TaskRecords | undefined) => T): T;
   roadmapText(): string;
@@ -1020,6 +1023,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
       run: () =>
         withOpen(async (state) => {
           if (state.qa === "off") return refused(qaOffRefusal(state.taskId));
+          await ports.states.recordEvent?.(state.key, qaHandoffEvent(state, ports.now()));
           const files = await Promise.all(
             Object.values(SPEC_FILES).map(async (file) => ({
               file,
@@ -1044,7 +1048,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     {
       name: "review_report",
       description:
-        "Records one code review from the review-code skill: approve or changes, with the findings by severity. At most 3 reviews per change.",
+        "Records one code review from the review-code skill: approve or changes, with the findings by severity, and optionally each finding as text (items: severity, text, file, line). At most 3 reviews per change.",
       inputSchema: reviewReportInputSchema,
       run: (input) =>
         withOpen(async (state) => save(recordReview(state, reviewReportInputSchema.parse(input), ports.now()))),

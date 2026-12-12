@@ -17,6 +17,7 @@ import {
   planSessionSchema,
   type PlanSession,
   type StoredAttachment,
+  withPhaseTimes,
 } from "../../core/planning.js";
 import { redact } from "../../core/redaction.js";
 import { ensureIgnoredFolder } from "./document-store.js";
@@ -73,10 +74,17 @@ async function readSession(file: string): Promise<PlanSession | undefined> {
   return parsed.data;
 }
 
+/** FR-PANE-022: phase times are left out until there are some, so a luseen from before them still reads the record. */
+function withoutEmptyPhaseTimes(session: PlanSession): unknown {
+  if (session.project === null || Object.keys(session.project.phaseStartedAt).length > 0) return session;
+  const project = Object.fromEntries(Object.entries(session.project).filter(([key]) => key !== "phaseStartedAt"));
+  return { ...session, project };
+}
+
 /** Written to a temporary file and renamed, so a failed write leaves the last record whole (FR-PLAN-030). */
 async function writeSession(file: string, session: PlanSession): Promise<void> {
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${redact(JSON.stringify(session, null, JSON_INDENT)).text}\n`);
+  await writeFile(temporary, `${redact(JSON.stringify(withoutEmptyPhaseTimes(session), null, JSON_INDENT)).text}\n`);
   await rename(temporary, file);
 }
 
@@ -157,7 +165,7 @@ export function openPlanStore(target: string, readDocument?: DocumentReader): Pl
         const session = await readSession(sessionFile(id));
         if (session === undefined) throw new UsageError(`There's no planning session ${id}.`);
         const { save, value } = decide(session);
-        if (save !== undefined) await writeSession(sessionFile(id), save);
+        if (save !== undefined) await writeSession(sessionFile(id), withPhaseTimes(session, save));
         return value;
       }),
     copyAttachments: async (id, files) => {

@@ -21,6 +21,7 @@ import {
   UsageError,
   ValidationFailedError,
 } from "../core/errors.js";
+import { runProcessCommand } from "./process-command.js";
 import { runSwitchCommand } from "./workflow-switch-command.js";
 import { runDesignCommand, type DesignCommandOptions } from "./design-command.js";
 import { runEnvironmentCommand, type EnvironmentCommandOptions } from "./environment-command.js";
@@ -323,6 +324,16 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
     .addHelpText("after", commandHelp("luseen mcp", "luseen mcp -C ./my-project"))
     .action(async (options: McpOptions) => {
       await runMcpCommand(options, context);
+    });
+
+  program
+    .command("process")
+    .description("Show how luseen's agents work on the project: each change's steps, roadmaps, planning and a timeline")
+    .option("-C, --dir <path>", "project folder (default: the current folder)")
+    .option("--json", "print one JSON snapshot, as the process pane reads it")
+    .addHelpText("after", commandHelp("luseen process", "luseen process --json -C ./my-project"))
+    .action(async (options: { dir?: string; json?: boolean }) => {
+      await runProcessCommand(options, context);
     });
 
   for (const [name, workflow, description] of [

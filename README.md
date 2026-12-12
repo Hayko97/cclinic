@@ -38,6 +38,8 @@ Prefer to stay inside Claude Code? Run these in Claude Code:
 /luseen:init
 ```
 
+To watch the agents work, add the process pane too: `/plugin install luseen-pane@luseen`. It opens beside the chat in a set-up project, or with `/process`, and shows who does each step of a change, every QA and review round, the documents each step produced, the planning flow and a timeline. It only reads: you still answer in the chat.
+
 The plugin itself holds no MCP server or hook. `/luseen:init` adds luseen's local MCP server to your project's `.mcp.json` and its hook to `.claude/settings.json`, after asking, and writes the specs. Approve the `luseen` server when Claude Code asks (or in `/mcp`).
 
 ## Use it: new project, from scratch
@@ -233,6 +235,7 @@ luseen auto --roadmap 1            # agents build the roadmap on their own branc
 luseen environment                 # set up the local preview
 luseen design                      # create a design system
 luseen approve                     # answer a question your agent is waiting on
+luseen process                     # who does each step of the current change, roadmaps and a timeline
 ```
 
 `luseen auto` never touches your branch and never pushes. You review `.luseen/auto/<run-id>/report.md` and merge it yourself.

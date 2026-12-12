@@ -1,7 +1,22 @@
 import tseslint from "typescript-eslint";
 
 const config = tseslint.config(
-  { ignores: ["dist/", "coverage/", "reports/", ".stryker-tmp/", "bin/", "test/fixtures/", "*.cjs", "*.config.js"] },
+  {
+    ignores: [
+      "dist/",
+      "coverage/",
+      "reports/",
+      ".stryker-tmp/",
+      "bin/",
+      "test/fixtures/",
+      "*.cjs",
+      "*.config.js",
+      // The process pane is a Claude Code mod, typed by Claude Code's own API and checked with
+      // `claude plugin validate --strict` and `claude plugin test` (process-pane FR-PANE-003).
+      "pane/",
+      "plugins/luseen-pane/",
+    ],
+  },
   ...tseslint.configs.strictTypeChecked,
   {
     languageOptions: {

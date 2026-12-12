@@ -640,8 +640,21 @@ const projectStateSchema = z.strictObject({
   isRoadmapAsked: z.boolean(),
   /** The files the approved brief wrote, such as README.md and docs/spec-2.pdf (FR-PLAN-051, FR-PLAN-055). */
   files: z.array(z.string()).default([]),
+  /** FR-PANE-022: when each phase started; `brief` is when the first brief was proposed. Older sessions have none. */
+  phaseStartedAt: z.partialRecord(z.enum(PROJECT_PHASES), z.string()).default({}),
 });
 export type ProjectState = z.infer<typeof projectStateSchema>;
+
+/** FR-PANE-022: `after` with the time stamped of the phase it entered, and of its first brief, since `before`. */
+export function withPhaseTimes(before: PlanSession, after: PlanSession): PlanSession {
+  const project = after.project;
+  if (project === null) return after;
+  const earlier = before.project;
+  const stamps = { ...earlier?.phaseStartedAt, ...project.phaseStartedAt };
+  if (earlier !== null && earlier.phase !== project.phase) stamps[project.phase] ??= after.updatedAt;
+  if (project.brief !== null && earlier?.brief === null) stamps.brief ??= after.updatedAt;
+  return { ...after, project: { ...project, phaseStartedAt: stamps } };
+}
 
 export type AttachmentKind = "image" | "document";
 
@@ -852,7 +865,7 @@ export function newPlanSession(fields: {
     outcome: null,
     project:
       fields.target.kind === "new-project"
-        ? { phase: "brief", brief: null, hasScreens: null, isRoadmapAsked: false, files: [] }
+        ? { phase: "brief", brief: null, hasScreens: null, isRoadmapAsked: false, files: [], phaseStartedAt: {} }
         : null,
     createdAt: fields.now,
     updatedAt: fields.now,

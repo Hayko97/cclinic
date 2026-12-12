@@ -1,11 +1,15 @@
 /** The saved state of each change in `.luseen/workflow/`, one file per change (FR-MCP-038). */
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { LOCK_WAIT_MS } from "../../core/constants/limits.js";
 import { JSON_INDENT } from "../../core/constants/terminal.js";
+import { changeEvents, parseChangeEvents, trimmedEvents, type ChangeEvent } from "../../core/change-events.js";
 import {
   ENDED_CHANGES_FOLDER,
+  EVENTS_EXTENSION,
+  EVENTS_FOLDER,
+  EVENTS_MAX_BYTES,
   STATE_LOCK_FILE,
   STATE_LOCK_STALE_MS,
   WORKFLOW_FOLDER,
@@ -45,6 +49,10 @@ export interface WorkflowStore {
   keepEnded(key: string): Promise<void>;
   /** FR-MCP-066: deletes a kept ended change. */
   removeEnded(state: WorkflowState): Promise<void>;
+  /** FR-PANE-019: records an event that changes no state, such as a QA hand-off. Never fails. */
+  recordEvent(key: string, event: ChangeEvent): Promise<void>;
+  /** FR-PANE-017: a change's events, and how many lines couldn't be read; none when it has no file. */
+  readEvents(key: string): Promise<{ readonly events: ChangeEvent[]; readonly skipped: number }>;
 }
 
 /**
@@ -141,10 +149,30 @@ function withoutDefaults(state: WorkflowState): Partial<WorkflowState> {
   };
 }
 
-async function writeState(file: string, state: WorkflowState): Promise<void> {
+/**
+ * FR-PANE-019, FR-PANE-020: appends events to the change's events file, dropping its oldest half when it would pass
+ * the size limit. Called under the folder's lock. Events only show the process, so a failure never fails the save.
+ */
+async function appendEvents(folder: string, key: string, events: readonly ChangeEvent[]): Promise<void> {
+  if (events.length === 0 || !SAFE_KEY.test(key)) return;
+  try {
+    const file = path.join(folder, EVENTS_FOLDER, `${key}${EVENTS_EXTENSION}`);
+    await mkdir(path.dirname(file), { recursive: true });
+    const lines = events.map((event) => `${redact(JSON.stringify(event)).text}\n`).join("");
+    const text = await readFile(file, "utf8").catch(() => "");
+    const trimmed = trimmedEvents(text, lines, EVENTS_MAX_BYTES);
+    if (trimmed === undefined) await appendFile(file, lines);
+    else await writeFile(file, trimmed);
+  } catch {
+    // The events are for the process pane only: the state was saved, which is what the tool reports.
+  }
+}
+
+async function writeState(file: string, state: WorkflowState, before: WorkflowState | undefined): Promise<void> {
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${redact(JSON.stringify(withoutDefaults(state), null, JSON_INDENT)).text}\n`);
   await rename(temporary, file);
+  await appendEvents(path.dirname(file), state.key, changeEvents(before, state));
 }
 
 export function openWorkflowStore(target: string): WorkflowStore {
@@ -157,6 +185,8 @@ export function openWorkflowStore(target: string): WorkflowStore {
     return states.filter((state): state is WorkflowState => state !== undefined);
   };
   const endedFolder = path.join(folder, ENDED_CHANGES_FOLDER);
+  /** FR-PANE-020: kept changes' events, apart from their states, which are all `ended/` holds (FR-MCP-066). */
+  const endedEventsFolder = path.join(folder, EVENTS_FOLDER, ENDED_CHANGES_FOLDER);
   return {
     list,
     listEnded: async () => {
@@ -176,10 +206,14 @@ export function openWorkflowStore(target: string): WorkflowStore {
         if (ended === undefined || !SAFE_KEY.test(ended.key)) return;
         await mkdir(endedFolder, { recursive: true });
         const taken = await readdir(endedFolder);
+        const name = endedFileName(ended, taken);
+        await rename(path.join(folder, `${ended.key}${STATE_EXTENSION}`), path.join(endedFolder, name));
+        // FR-PANE-020: its events go with it, under the same name; a change with no events has no file.
+        await mkdir(endedEventsFolder, { recursive: true });
         await rename(
-          path.join(folder, `${ended.key}${STATE_EXTENSION}`),
-          path.join(endedFolder, endedFileName(ended, taken)),
-        );
+          path.join(folder, EVENTS_FOLDER, `${ended.key}${EVENTS_EXTENSION}`),
+          path.join(endedEventsFolder, `${path.basename(name, STATE_EXTENSION)}${EVENTS_EXTENSION}`),
+        ).catch(() => undefined);
       });
     },
     removeEnded: (state) =>
@@ -188,7 +222,11 @@ export function openWorkflowStore(target: string): WorkflowStore {
         for (const name of await readdir(endedFolder).catch((): string[] => [])) {
           if (!name.endsWith(STATE_EXTENSION)) continue;
           const kept = await readState(path.join(endedFolder, name)).catch(() => undefined);
-          if (kept !== undefined && isSameChange(kept, state)) await rm(path.join(endedFolder, name));
+          if (kept === undefined || !isSameChange(kept, state)) continue;
+          await rm(path.join(endedFolder, name));
+          await rm(path.join(endedEventsFolder, `${path.basename(name, STATE_EXTENSION)}${EVENTS_EXTENSION}`), {
+            force: true,
+          });
         }
       }),
     listReadable: async () => {
@@ -212,14 +250,36 @@ export function openWorkflowStore(target: string): WorkflowStore {
     save: (state) =>
       withLock(folder, AbortSignal.timeout(LOCK_WAIT_MS), async () => {
         const file = path.join(folder, `${state.key}${STATE_EXTENSION}`);
-        await writeState(file, withLinkedSessions(state, await readState(file)));
+        const saved = await readState(file);
+        await writeState(file, withLinkedSessions(state, saved), saved);
       }),
+    readEvents: async (key) => {
+      if (!SAFE_KEY.test(key)) return { events: [], skipped: 0 };
+      // FR-PANE-020: kept changes' events are under their kept names, `<key>-<time>`; a reader keeps one change's.
+      const kept = (await readdir(endedEventsFolder).catch((): string[] => [])).filter(
+        (name) => name.startsWith(`${key}-`) && name.endsWith(EVENTS_EXTENSION),
+      );
+      const texts = await Promise.all(
+        [
+          path.join(folder, EVENTS_FOLDER, `${key}${EVENTS_EXTENSION}`),
+          ...kept.map((name) => path.join(endedEventsFolder, name)),
+        ].map((file) => readFile(file, "utf8").catch(() => "")),
+      );
+      return parseChangeEvents(texts.join("\n"));
+    },
+    recordEvent: async (key, event) => {
+      if (!existsSync(folder)) return;
+      await withLock(folder, AbortSignal.timeout(LOCK_WAIT_MS), () => appendEvents(folder, key, [event])).catch(
+        () => undefined,
+      );
+    },
     updateOpen: async (change, signal = AbortSignal.timeout(LOCK_WAIT_MS)) => {
       // A project with no workflow folder has no change, and gets no new files.
       if (!existsSync(folder)) return;
       await withLock(folder, signal, async () => {
         const open = (await list()).find(isOpenChange);
-        if (open !== undefined) await writeState(path.join(folder, `${open.key}${STATE_EXTENSION}`), change(open));
+        if (open !== undefined)
+          await writeState(path.join(folder, `${open.key}${STATE_EXTENSION}`), change(open), open);
       });
     },
     update: async (key, decide) => {
@@ -230,7 +290,7 @@ export function openWorkflowStore(target: string): WorkflowStore {
         const current = (await list()).find((state) => state.key === key);
         const decision = decide(current);
         if (current !== undefined && decision.save !== undefined)
-          await writeState(path.join(folder, `${current.key}${STATE_EXTENSION}`), decision.save);
+          await writeState(path.join(folder, `${current.key}${STATE_EXTENSION}`), decision.save, current);
         return decision.value;
       });
     },

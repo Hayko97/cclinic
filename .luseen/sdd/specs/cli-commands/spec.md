@@ -6,6 +6,8 @@ Provide the luseen command-line interface with commands, options, limits, confir
 
 `luseen environment`, `--environment` and `--no-environment` are specified in [local-environment](../local-environment/spec.md). `luseen design`, `--design` and `--no-design` are specified in [ui-design](../ui-design/spec.md) (FR-DSGN-023 to FR-DSGN-034).
 
+`luseen process [--json] [-C <dir>]` prints how luseen's agents work on the project, with no Claude or network, for the process pane ([process-pane](../process-pane/spec.md) FR-PANE-009).
+
 ## Requirements
 
 | ID | Requirement | Status | Evidence |

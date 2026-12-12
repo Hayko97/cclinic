@@ -268,3 +268,22 @@ export async function readWorkSince(
   if (!ancestor.isOk || !short.isOk) return { laterCommit: null, uncommittedFiles };
   return { laterCommit: short.stdout.trim(), uncommittedFiles };
 }
+
+/**
+ * FR-PANE-014: the newest commit since `baseCommit` that touched any of `files` (any commit when there are none), as
+ * its short hash and subject. Null when there's none, or Git fails.
+ */
+export async function readCommitSince(
+  target: string,
+  baseCommit: string,
+  files: readonly string[],
+  options: GitOptions,
+): Promise<{ readonly hash: string; readonly subject: string } | null> {
+  const outcome = await runGit(
+    ["log", "-1", "--format=%h%x09%s", `${baseCommit}..HEAD`, "--", ...files.map((file) => `./${file}`)],
+    target,
+    options,
+  );
+  const [hash, subject] = outcome.isOk ? outcome.stdout.trim().split("\t") : [];
+  return hash === undefined || hash === "" ? null : { hash, subject: subject ?? "" };
+}

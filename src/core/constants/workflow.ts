@@ -91,3 +91,12 @@ export const APPROVAL_QUESTION_LIMITS = {
   fileLines: 15,
   questionChars: 4_000,
 } as const;
+/** FR-PANE-021: the findings a code review may record as text, besides their counts. */
+export const REVIEW_ITEM_LIMITS = { maxItems: 50, maxTextChars: 500 } as const;
+/** FR-PANE-019: each change's events, one JSON line each, inside the workflow folder. */
+export const EVENTS_FOLDER = "events";
+export const EVENTS_EXTENSION = ".jsonl";
+/** FR-PANE-020: an events file stays under this; past it, its oldest half is dropped. */
+export const EVENTS_MAX_BYTES = 1_048_576;
+/** FR-PANE-019: an asked question is kept this short in an event. */
+export const EVENT_TEXT_MAX_CHARS = 200;

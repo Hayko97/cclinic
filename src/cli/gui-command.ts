@@ -23,15 +23,14 @@ import { projectPaths } from "../adapters/storage/document-store.js";
 import { readPlanLimits } from "../adapters/config/limits-store.js";
 import { plansFolder } from "../adapters/storage/plan-store.js";
 import { acquireGuiLock, readLayout, readMcpConfig, saveLayout } from "../adapters/storage/gui-store.js";
-import { checkNoRunGoing, createRunLister, readRunFiles, saveRunAnswer } from "../adapters/storage/run-store.js";
-import { openTaskStore } from "../adapters/storage/task-store.js";
+import { checkNoRunGoing, readRunFiles, saveRunAnswer } from "../adapters/storage/run-store.js";
 import { openWorkflowStore } from "../adapters/storage/workflow-store.js";
 import {
   locateTranscript,
   readTranscriptLines,
   readTranscriptTail,
 } from "../adapters/transcripts/transcript-reader.js";
-import { problemOf, type CanvasPorts } from "../application/gui-canvas.js";
+import type { CanvasPorts } from "../application/gui-canvas.js";
 import { createJobs, type JobProcess, type Jobs } from "../application/gui-jobs.js";
 import { resultOf } from "../application/gui-setup.js";
 import { createPlanner, type PlannerPorts } from "../application/gui-planning.js";
@@ -46,13 +45,14 @@ import { STYLE_GUIDE_PATH } from "../core/design.js";
 import { AgentSessionError, UsageError } from "../core/errors.js";
 import type { JobRequest } from "../core/gui.js";
 import { LIMITS } from "../core/constants/limits.js";
+import { canvasSourcesReader } from "./canvas-sources.js";
 import { luseenBin } from "./luseen-bin.js";
 import { resolveModelAndEffort } from "./generate-command.js";
 import { isEmptyProject, newProjectTask, openNewProjectSession, projectPorts } from "./new-project-ports.js";
 import { checkPlanning, pmSkill } from "./plan-command.js";
 import { decisionPorts, documentPaths, planStoreFor, transcriptChecks, turnPorts } from "./planning-ports.js";
 import type { CommandContext } from "./command-context.js";
-import { projectFolder, readOverview } from "./tasks-command.js";
+import { projectFolder } from "./tasks-command.js";
 
 export interface GuiOptions {
   readonly dir?: string;
@@ -89,33 +89,8 @@ function canvasPorts(
   repeat: (ms: number, run: () => Promise<void>) => () => void,
 ): CanvasPorts {
   let layoutChanges: Promise<unknown> = Promise.resolve();
-  const listRuns = createRunLister(target);
   return {
-    readSources: async () => {
-      const problems: string[] = [];
-      const note = (error: unknown): void => {
-        problems.push(problemOf(error));
-      };
-      let overview = readOverview(undefined);
-      try {
-        const store = openTaskStore(projectPaths(target, undefined).tool, "read");
-        try {
-          overview = readOverview(store);
-        } finally {
-          store?.close();
-        }
-      } catch (error) {
-        note(error);
-      }
-      const workflows = await openWorkflowStore(target).listReadable();
-      for (const problem of workflows.problems) note(new Error(problem));
-      const runs = await listRuns().catch((error: unknown) => {
-        note(error);
-        return { runs: [], problems: [] };
-      });
-      for (const problem of runs.problems) note(new Error(problem));
-      return { overview, runs: runs.runs, workflows: workflows.states, problems };
-    },
+    readSources: canvasSourcesReader(target),
     readLayout: () => readLayout(target),
     hasDocuments: documentsCheck(target),
     isEmpty: () => isEmptyProject(target),

@@ -218,6 +218,7 @@ These specs were refined with this one:
 - [task-tracking](../task-tracking/spec.md): each task has a QA switch (FR-TASK-034), set with `luseen tasks qa` (FR-TASK-035) and at `tasks add` (FR-TASK-036).
 - [gui](../gui/spec.md): an "Automated QA" choice in the task panel with a "QA off" badge (FR-GUI-112), and in the add-task form (FR-GUI-113).
 - [agent-instructions](../agent-instructions/spec.md): `AGENTS.md` tells agents what to do when QA is off, with and without the MCP tools (FR-INSTR-050).
+- [process-pane](../process-pane/spec.md): every change's events are appended to `.luseen/workflow/events/<key>.jsonl`, `qa_handoff` included, and kept with an ended change (FR-PANE-019, FR-PANE-020), and `review_report` takes the findings as text in an optional `items` list (FR-PANE-021).
 
 ## Edge cases
 

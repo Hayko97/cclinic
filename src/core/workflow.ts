@@ -1,7 +1,12 @@
 /** The steps and gates of one change, as the MCP server runs them (spec: mcp-server). Pure: no I/O. */
 import { z } from "zod";
 import { REVIEWS_FOLDER } from "./constants/paths.js";
-import { APPROVAL_QUESTION_LIMITS, WORKFLOW_LIMITS, WORKFLOW_STATE_VERSION } from "./constants/workflow.js";
+import {
+  APPROVAL_QUESTION_LIMITS,
+  REVIEW_ITEM_LIMITS,
+  WORKFLOW_LIMITS,
+  WORKFLOW_STATE_VERSION,
+} from "./constants/workflow.js";
 import { redact } from "./redaction.js";
 import { specNameSchema, TASK_LIMITS, textSchema } from "./tasks.js";
 
@@ -82,7 +87,20 @@ export const qaReportInputSchema = z.strictObject({
   passed: z.boolean(),
   failures: z.array(textSchema).default([]),
 });
-export const reviewReportInputSchema = z.strictObject({ verdict: z.enum(REVIEW_VERDICTS), findings: findingsSchema });
+export const REVIEW_SEVERITIES = ["blocking", "should-fix", "nit"] as const;
+/** FR-PANE-021: one finding of a code review, as text. */
+const reviewItemSchema = z.strictObject({
+  severity: z.enum(REVIEW_SEVERITIES),
+  text: z.string().trim().min(1).max(REVIEW_ITEM_LIMITS.maxTextChars),
+  file: z.string().trim().min(1).max(TASK_LIMITS.title).optional(),
+  line: z.number().int().positive().optional(),
+});
+export type ReviewItem = z.infer<typeof reviewItemSchema>;
+export const reviewReportInputSchema = z.strictObject({
+  verdict: z.enum(REVIEW_VERDICTS),
+  findings: findingsSchema,
+  items: z.array(reviewItemSchema).max(REVIEW_ITEM_LIMITS.maxItems).optional(),
+});
 export const taskBlockInputSchema = z.strictObject({ id: taskIdSchema, reason: reasonSchema });
 export const taskIdInputSchema = z.strictObject({ id: taskIdSchema });
 export const tasksListInputSchema = z.strictObject({ includeDone: z.boolean().optional() });
@@ -123,7 +141,15 @@ export const workflowStateSchema = z.strictObject({
   status: z.enum(CHANGE_STATUSES),
   reason: z.string().nullable(),
   qaRuns: z.array(z.strictObject({ passed: z.boolean(), failures: z.array(z.string()), at: atSchema })),
-  reviews: z.array(z.strictObject({ verdict: z.enum(REVIEW_VERDICTS), findings: findingsSchema, at: atSchema })),
+  reviews: z.array(
+    z.strictObject({
+      verdict: z.enum(REVIEW_VERDICTS),
+      findings: findingsSchema,
+      /** FR-PANE-021: the findings as text, when the review gave them. Older reviews have none. */
+      items: z.array(reviewItemSchema).optional(),
+      at: atSchema,
+    }),
+  ),
   /** Runs before these indexes don't count toward the limits, after the user replied (FR-INSTR-027). */
   qaCountFrom: z.number().int().min(0),
   reviewCountFrom: z.number().int().min(0),
@@ -729,7 +755,18 @@ export function recordReview(state: WorkflowState, report: ReviewReport, now: st
   const refusal = requireOpenAt(state, "review", "review_report");
   if (refusal !== undefined) return { refusal };
   const recorded = touch(
-    { ...state, reviews: [...state.reviews, { verdict: report.verdict, findings: report.findings, at: now }] },
+    {
+      ...state,
+      reviews: [
+        ...state.reviews,
+        {
+          verdict: report.verdict,
+          findings: report.findings,
+          ...(report.items === undefined ? {} : { items: report.items }),
+          at: now,
+        },
+      ],
+    },
     now,
   );
   if (report.verdict === "approve")

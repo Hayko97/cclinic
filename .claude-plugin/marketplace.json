@@ -9,6 +9,11 @@
       "name": "luseen",
       "source": "./plugins/luseen",
       "description": "Generate spec-driven development documents for an existing project, using Claude"
+    },
+    {
+      "name": "luseen-pane",
+      "source": "./plugins/luseen-pane",
+      "description": "A live pane beside the chat that shows how luseen's agents work on each change, roadmap and planning session"
     }
   ]
 }

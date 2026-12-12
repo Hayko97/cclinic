@@ -634,6 +634,7 @@ describe("a new project", () => {
       hasScreens: null,
       isRoadmapAsked: false,
       files: [],
+      phaseStartedAt: {},
     });
     expect(made({ kind: "new-roadmap" })).toBeNull();
     // A new project's roadmap is a new one, so it needs a title and goal.

@@ -35,7 +35,7 @@ Publishing (npm publish, pushing the repository, submitting to Anthropic's direc
 
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| FR-PLUG-001 | The repository root must hold `.claude-plugin/marketplace.json` with `name` `luseen`, `owner.name` `Hayko97`, and exactly one plugin entry: `name` `luseen`, `source` `./plugins/luseen`, and a `description`. | confirmed | `src/core/claude-plugin.ts:135-143`, `.claude-plugin/marketplace.json`, `test/integration/claude-plugin.test.ts` TC-PLUG-001 |
+| FR-PLUG-001 | The repository root must hold `.claude-plugin/marketplace.json` with `name` `luseen`, `owner.name` `Hayko97`, and two plugin entries: first `name` `luseen`, `source` `./plugins/luseen`, and a `description`; then the process pane, `luseen-pane` (process-pane FR-PANE-001). | confirmed | `src/core/claude-plugin.ts:135-143`, `.claude-plugin/marketplace.json`, `test/integration/claude-plugin.test.ts` TC-PLUG-001 |
 | FR-PLUG-002 | `plugins/luseen/.claude-plugin/plugin.json` must have `name` `luseen`, `version` equal to `package.json`'s `version`, and `description`, `author`, `homepage`, `repository` and `license` taken from `package.json`. | confirmed | `src/core/claude-plugin.ts:144-155`, `plugins/luseen/.claude-plugin/plugin.json`, `test/integration/claude-plugin.test.ts` TC-PLUG-002 |
 | FR-PLUG-003 | `claude plugin validate --strict` must pass for the repository root and for `plugins/luseen`. | confirmed | `claude plugin validate --strict` on `.` and `plugins/luseen`, Claude Code 2.1.319, 2026-11-15 |
 

@@ -3,3 +3,4 @@ dist/
 coverage/
 reports/
 .stryker-tmp/
+plugins/luseen-pane/.claude-plugin/types/
