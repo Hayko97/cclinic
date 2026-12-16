@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSession, RunState } from "./automation.js";
-import { allSessions, newestToolCall, type CanvasSources, type SessionActivity } from "./canvas.js";
+import type { AgentSession } from "./automation.js";
 import { runSteps, workflowSteps } from "./task-steps.js";
 import { beginChange, stateKey, type WorkflowState } from "./workflow.js";
 
@@ -32,7 +31,7 @@ const shape = (rows: readonly { step: string; round: number | null; status: stri
   rows.map((row) => `${row.step} ${row.round ?? "-"} ${row.status}`);
 
 describe("task steps", () => {
-  it("TC-GUI-077: a task in a live run lists each round in order, with its result and times", () => {
+  it("FR-GUI-120: a task in a live run lists each round in order, with its result and times", () => {
     const sessions = [
       session("spec-1", 60, 55),
       session("spec-review-1", 55, 50),
@@ -64,7 +63,7 @@ describe("task steps", () => {
     expect(view).toMatchObject({ source: "run" });
   });
 
-  it("TC-GUI-120: the last round of a blocked task, and an agent that exited non-zero, failed", () => {
+  it("FR-GUI-120: the last round of a blocked task, and an agent that exited non-zero, failed", () => {
     const blocked = runSteps(
       [session("qa-1", 30, 25), session("implement-2", 25, 20), session("qa-3", 20, 10)],
       { status: "blocked" },
@@ -91,7 +90,7 @@ describe("task steps", () => {
     ]);
   });
 
-  it("TC-GUI-121: a change's steps come from its workflow state", () => {
+  it("FR-GUI-120: a change's steps come from its workflow state", () => {
     const begun = beginChange(
       { changeType: "feature", spec: "refunds", taskId: 2 },
       { key: stateKey(2, "main"), approverMode: "user", now: minutesAgo(60) },
@@ -164,76 +163,7 @@ describe("work rounds of a task with the workflow off (automated-mode FR-AUTO-06
   });
 });
 
-describe("session activity", () => {
-  const live: AgentSession = { ...session("qa-1", 10, null), taskId: 2 };
-  const quiet: AgentSession = { ...session("review-1", 10, null), taskId: 3 };
-  const state: RunState = {
-    runId: "20261112-110000",
-    roadmapId: 1,
-    roadmapTitle: "Roadmap",
-    runBranch: "luseen/auto/x",
-    startedAt: minutesAgo(30),
-    finishedAt: null,
-    outcome: null,
-    model: "haiku",
-    effort: "low",
-    timeoutMinutes: 30,
-    limitResetsAt: null,
-    spentUsd: 3.4,
-    developers: 1,
-    tasks: [],
-    skippedInProgress: [],
-  };
-  const sources = (activity: ReadonlyMap<string, SessionActivity>): CanvasSources => ({
-    overview: { roadmaps: [], unassigned: [] },
-    runs: [{ state, sessions: [live, quiet], isLive: true, pid: 4242 }],
-    workflows: [],
-    problems: [],
-    activity,
-  });
-
-  it("TC-GUI-079: a transcript quiet for the stall time is marked, and each gives its newest tool call", () => {
-    const tool = { name: "Bash", input: '{"command":"npm test"}' };
-    const views = allSessions(
-      sources(
-        new Map([
-          [quiet.sessionId, { modifiedAt: minutesAgo(6), currentTool: tool }],
-          [live.sessionId, { modifiedAt: minutesAgo(1), currentTool: tool }],
-        ]),
-      ),
-      NOW,
-    );
-    const byId = new Map(views.map((view) => [view.id, view]));
-    expect(byId.get(quiet.sessionId)).toMatchObject({ quietMinutes: 6, currentTool: tool });
-    expect(byId.get(live.sessionId)).toMatchObject({ quietMinutes: null, currentTool: tool });
-  });
-
-  it("an ended session, or one with no transcript read, has no activity", () => {
-    const ended = { ...live, endedAt: minutesAgo(1), exitCode: 0 };
-    const views = allSessions(
-      { runs: [{ state, sessions: [ended, quiet], isLive: true, pid: 4242 }], workflows: [], activity: new Map() },
-      NOW,
-    );
-    expect(views.map((view) => [view.currentTool, view.quietMinutes])).toEqual([
-      [null, null],
-      [null, null],
-    ]);
-  });
-
-  it("TC-GUI-079: the newest tool call is found, with its input cut to the short length", () => {
-    const line = (input: unknown, name = "Bash") =>
-      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
-    const result = JSON.stringify({
-      type: "user",
-      message: { content: [{ type: "tool_result", content: "ok" }] },
-    });
-    expect(newestToolCall([line({ file: "a" }, "Read"), line({ command: "x".repeat(200) }), result])).toEqual({
-      name: "Bash",
-      input: `{"command":"${"x".repeat(67)}…`,
-    });
-    expect(newestToolCall([result, "not json"])).toBeNull();
-  });
-
+describe("steps run again", () => {
   it("Code review run 1: a step run again in the same round shows as that step, and the denied run failed", () => {
     const view = runSteps(
       [
@@ -254,7 +184,7 @@ describe("session activity", () => {
     ]);
   });
 
-  it("TC-GUI-147: each attempt's rounds stand apart; the diagnosis is a step, and the failed attempt's last step failed", () => {
+  it("FR-GUI-120: each attempt's rounds stand apart; the diagnosis is a step, and the failed attempt's last step failed", () => {
     const second = { attempt: 2 };
     const view = runSteps(
       [

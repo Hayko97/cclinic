@@ -2,7 +2,7 @@
 
 How `luseen auto` hands a whole roadmap to a team of Claude CLI agents that build it with no human in the loop, and what you get back when it finishes.
 
-Source of truth: the automated-mode spec in [`.luseen/sdd/specs/automated-mode/`](.luseen/sdd/specs/automated-mode/spec.md), roadmap planning in [`.luseen/sdd/specs/roadmap-planning/`](.luseen/sdd/specs/roadmap-planning/spec.md), and task storage in [`.luseen/sdd/specs/task-tracking/`](.luseen/sdd/specs/task-tracking/spec.md). For how roadmaps are planned, see [PLANNING_FLOW.md](PLANNING_FLOW.md). For the normal, human-approved lifecycle, see [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md). To start, watch, stop and continue runs from a web page, see [GUI_FLOW.md](GUI_FLOW.md).
+Source of truth: the automated-mode spec in [`.luseen/sdd/specs/automated-mode/`](.luseen/sdd/specs/automated-mode/spec.md), roadmap planning in [`.luseen/sdd/specs/roadmap-planning/`](.luseen/sdd/specs/roadmap-planning/spec.md), and task storage in [`.luseen/sdd/specs/task-tracking/`](.luseen/sdd/specs/task-tracking/spec.md). For how roadmaps are planned, see [PLANNING_FLOW.md](PLANNING_FLOW.md). For the normal, human-approved lifecycle, see [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md). To watch a run from Claude Code, see [section 12](#12-watching-a-run).
 
 ---
 
@@ -44,17 +44,17 @@ luseen auto --roadmap 1
 
 ### Options
 
-| Option                     | Meaning                                                                                                                                            | Default               |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only)                                                                                                  | menu                  |
-| `--developers <n>`         | Tasks worked on at the same time, 1 to 8                                                                                                           | 2                     |
-| `-m, --model` / `--effort` | Model and effort for every agent                                                                                                                   | Claude's own          |
-| `--timeout-minutes <n>`    | Time limit for each agent call                                                                                                                     | 30                    |
-| `--max-attempts <n>`       | Failed attempts at a task before it asks you, 1 to 50                                                                                              | 8                     |
-| `--keep-going`             | Work until every task is done or you stop it: pick up new and reopened tasks, retry blocked ones once something changed, wait through usage limits | off (on from the GUI) |
-| `-y, --yes`                | Skip the confirmation (needed with no TTY)                                                                                                         |                       |
-| `--json`                   | Print one JSON result on stdout                                                                                                                    |                       |
-| `-C, --dir <path>`         | Run on another project                                                                                                                             | current folder        |
+| Option                     | Meaning                                                                                                                                            | Default        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `--roadmap <id>`           | The roadmap to run. Without it, a menu (TTY only)                                                                                                  | menu           |
+| `--developers <n>`         | Tasks worked on at the same time, 1 to 8                                                                                                           | 2              |
+| `-m, --model` / `--effort` | Model and effort for every agent                                                                                                                   | Claude's own   |
+| `--timeout-minutes <n>`    | Time limit for each agent call                                                                                                                     | 30             |
+| `--max-attempts <n>`       | Failed attempts at a task before it asks you, 1 to 50                                                                                              | 8              |
+| `--keep-going`             | Work until every task is done or you stop it: pick up new and reopened tasks, retry blocked ones once something changed, wait through usage limits | off            |
+| `-y, --yes`                | Skip the confirmation (needed with no TTY)                                                                                                         |                |
+| `--json`                   | Print one JSON result on stdout                                                                                                                    |                |
+| `-C, --dir <path>`         | Run on another project                                                                                                                             | current folder |
 
 ---
 
@@ -120,7 +120,7 @@ Won't run:
 | **DevOps**       | `claude -p` in a DevOps task's worktree       | Sets up what the project needs to build, test and run, following `local-env`, in place of the developer                 |
 | **Diagnosis**    | A separate `claude -p`, read-only             | Finds why a failed attempt failed, with evidence from its logs, and says how to fix it                                  |
 
-Every agent runs with `--permission-mode dontAsk`, `--safe-mode` and its own `--session-id`, recorded in `.luseen/auto/<run-id>/sessions/`, so `luseen gui` can show each agent's transcript live. Developer, DevOps and QA agents may run any shell command in their worktree, including chained and piped commands and read-only Git such as `git status` and `git diff`, and write only inside it. No agent may run a Git command that changes the repository or its settings (such as `commit`, `push`, `reset`, `checkout` or `branch`), run `sudo`, or read `.env` and other secret files. The PM and the diagnosis can only read files (Read, Glob, Grep). Only luseen commits.
+Every agent runs with `--permission-mode dontAsk`, `--safe-mode` and its own `--session-id`, recorded in `.luseen/auto/<run-id>/sessions/`, so the process pane can show which agent works on each step. Developer, DevOps and QA agents may run any shell command in their worktree, including chained and piped commands and read-only Git such as `git status` and `git diff`, and write only inside it. No agent may run a Git command that changes the repository or its settings (such as `commit`, `push`, `reset`, `checkout` or `branch`), run `sudo`, or read `.env` and other secret files. The PM and the diagnosis can only read files (Read, Glob, Grep). Only luseen commits.
 
 ---
 
@@ -173,7 +173,7 @@ flowchart TD
 
 - The diagnosis gets the attempt's step logs, its agents' transcripts, the denied commands, the diff and the spec, and returns the cause, the evidence quoted from the logs, and the fix. It's saved, redacted and cut to 2,000 characters, in `run.json`, its log and the report.
 - Each new attempt's developer gets every earlier diagnosis, and does the latest fix first. A `spec` cause goes through the PM's spec review again.
-- A task is attempted up to `--max-attempts` times (8 by default), whatever the causes: the same cause again, a diagnosis that says it needs you, no valid diagnosis, or a PM that can't add the missing work all lead to a new attempt. Only at the limit does it ask you. A missing secret or an open decision gets a placeholder, a mock or the most reasonable choice meanwhile. At the limit, the PM answers the question in your place first, and the task gets new attempts with that answer; you can still answer it yourself, and your answer replaces the PM's. It asks you only when 3 PM answers didn't help.
+- A task is attempted up to `--max-attempts` times (8 by default), whatever the causes: the same cause again, a diagnosis that says it needs you, no valid diagnosis, or a PM that can't add the missing work all lead to a new attempt. Only at the limit does it ask you. A missing secret or an open decision gets a placeholder, a mock or the most reasonable choice meanwhile. At the limit, the PM answers the question in your place first, and the task gets new attempts with that answer; you can still answer it yourself with `luseen auto answer`, and your answer replaces the PM's. It asks you only when 3 PM answers didn't help.
 - When luseen's own settings or limits stop it 3 times in a row at the same step, it's `blocked` as a luseen problem, and you're asked nothing, since you can't change luseen.
 - The PM may add at most 3 tasks for a failing task in a run, and 1 more for a task it added. Added tasks are marked as added by the run, for that task, in `tasks.db`.
 
@@ -206,7 +206,13 @@ flowchart LR
     T4[#4 independent] --> Ok([keeps running])
 ```
 
-A task needs you only after it has failed `--max-attempts` attempts (8 by default). It's `blocked` in `tasks.db`, with its question in `run.json`. Everything that depends on it, directly or not, waits for it and is reported as waiting, not failed. Other tasks carry on. When you answer while the run is going, the task gets a new attempt with your answer. The answer is saved as `.luseen/auto/<run-id>/answers/task-<id>.json`; an answer saved after the run ended is used by the next run, which continues it.
+A task needs you only after it has failed `--max-attempts` attempts (8 by default). It's `blocked` in `tasks.db`, with its question in `run.json`. Everything that depends on it, directly or not, waits for it and is reported as waiting, not failed. Other tasks carry on. The run's output and `report.md` show the question and the command that answers it:
+
+```bash
+luseen auto answer 2 "Use a mock payment provider for now"
+```
+
+It uses no Claude, and prints `Sent your answer to task #2 (run <run-id>).`. When you answer while the run is going, the task gets a new attempt with your answer. The answer is saved as `.luseen/auto/<run-id>/answers/task-<id>.json`; an answer saved after the run ended is used by the next run, which continues it.
 
 ---
 
@@ -267,7 +273,7 @@ flowchart TD
     Open --> End([Outcome: limit-reached,<br/>with when it resets])
 ```
 
-- Each agent call saves Claude's newest plan limits (session and weekly use, and when they reset), which `luseen gui` shows in its top bar.
+- To see a limit coming before a run hits it, check your plan's use in Claude Code's own usage view.
 - Each agent call stops after `--timeout-minutes` (default 30).
 
 ---
@@ -276,7 +282,7 @@ flowchart TD
 
 luseen stops every agent, commits nothing unapproved to the run branch, sets in-progress tasks back to `open`, removes the worktrees, keeps the branches, writes the report with outcome `interrupted`, notifies you, and exits 130 (Ctrl+C) or 143 (SIGTERM).
 
-A run isn't resumed in place. Continue it with a new run (Continue on the roadmap in `luseen gui`, with the same settings): it picks up the tasks that are still `open` or `blocked`.
+A run isn't resumed in place. Continue it with a new run: run `luseen auto --roadmap <id>` again, with the same options. It picks up the tasks that are still `open` or `blocked`.
 
 ---
 
@@ -314,7 +320,7 @@ With `--json`, stdout is one JSON document with the outcome, the run branch, the
 
 `.luseen/auto/<run-id>/report.md` lists:
 
-- first, a "Needs you" section, when tasks wait for you: each with its question, the diagnoses that led to it, its attempts, its latest branch, its logs folder, and the tasks waiting for it;
+- first, a "Needs you" section, when tasks wait for you: each with its question, the diagnoses that led to it, its attempts, its latest branch, its logs folder, the tasks waiting for it, and the `luseen auto answer <task-id> "<answer>"` command that answers it;
 - the roadmap, run branch and outcome;
 - each task with its result, attempts, branch and rounds;
 - every failed attempt with its diagnosis, and any command luseen's own settings wrongly denied;
@@ -336,29 +342,29 @@ git diff HEAD...luseen/auto/<run-id>/run
 git merge luseen/auto/<run-id>/run
 ```
 
+Or ask Claude Code to review and merge the run branch the report names.
+
 For a blocked task, inspect its branch `luseen/auto/<run-id>/task-<id>`, fix it yourself through the normal [development flow](DEVELOPMENT_FLOW.md), or run `luseen auto` again to retry it.
 
 ---
 
-## 12. Runs in the GUI
+## 12. Watching a run
 
-`luseen gui` does all of this from a roadmap's frame ([GUI_FLOW.md](GUI_FLOW.md)):
+Start, stop and continue a run in the terminal. Watch it in Claude Code's process pane.
 
 ```mermaid
 flowchart LR
-    R[Run with AI<br/>or Continue] --> F[Developers, model,<br/>effort, timeout]
-    F --> P[Plan from<br/>auto --dry-run --json]
-    P --> S[Start:<br/>auto --yes --json]
-    S --> W[Watch: progress, steps,<br/>agents, live transcripts]
-    W --> X[Stop = Ctrl+C]
+    S[Start:<br/>luseen auto --roadmap id] --> W[Watch: the process pane<br/>or luseen process]
+    W --> A[Answer a blocked task:<br/>luseen auto answer]
+    W --> X[Stop: Ctrl+C]
+    X --> C[Continue: run<br/>luseen auto --roadmap id again]
 ```
 
-- **Run with AI** starts a run on that roadmap, after showing the same plan you'd confirm in the terminal.
-- **Continue** replaces it when the newest run was `interrupted` or `limit-reached` and tasks are left. It reuses that run's developers, model, effort and timeout.
-- The frame and roadmap panel show the run's progress and each task's status, branch and rounds. The task panel shows each agent's steps and its transcript, live and read-only. Runs started from the terminal show too.
-- **Stop** has the same effect as Ctrl+C. Closing the GUI stops a run it started.
-- The roadmap panel lists past runs with their `report.md` and agent logs.
-- The top bar shows Claude's plan limits, so you can see a limit coming before a run hits it.
+- The process pane (plugin `luseen-pane`, `/process` in Claude Code) shows each task of the roadmap, the step it's at, and the agent working on it. Runs show there whichever terminal started them. It only reads: it never starts, stops or answers anything.
+- `luseen process` prints the same in a terminal.
+- A blocked task's question is answered with `luseen auto answer <task-id> "<answer>"`, while the run is going or after it ended.
+- Ctrl+C stops the run. Running `luseen auto --roadmap <id>` again continues it.
+- Past runs are in `.luseen/auto/<run-id>/`, each with its `report.md` and agent logs.
 
 ---
 
@@ -374,7 +380,8 @@ flowchart LR
 | `luseen tasks depend <id> --on <id>` / `undepend` | Add or remove a dependency                          |
 | `luseen auto --roadmap <id>`                      | Run a roadmap with agents                           |
 | `luseen auto --roadmap <id> --dry-run`            | Show the plan only, without starting anything       |
-| `luseen gui`                                      | Start, watch, stop and continue runs in a web page  |
+| `luseen auto answer <task-id> "<answer>"`         | Answer a blocked task's question                    |
+| `luseen process`                                  | Show the run's tasks, steps and agents              |
 
 ## 14. Rules to remember
 

@@ -1,6 +1,6 @@
 # cli-commands: verification
 
-Test cases for automation testers. Start each automated test's name with its `TC` ID.
+Test cases for automation testers. Start each automated test's name with its `TC` ID. TC-CLI-060 and TC-CLI-061 were retired with the GUI on 2026-12-14.
 
 ## Test setup
 
@@ -56,11 +56,9 @@ Test cases for automation testers. Start each automated test's name with its `TC
 | TC-CLI-057 | FR-CLI-029 | e2e | A project with one waiting G1 question | Run `luseen approve` in a pseudo-TTY and choose `approve` | The answer is recorded with approver `user`, exit 0 |
 | TC-CLI-058 | FR-CLI-029 | e2e | A project with no waiting question | Run `luseen approve` in a pseudo-TTY | It says nothing is waiting, exit 0 |
 | TC-CLI-059 | FR-CLI-029 | e2e | A project with one waiting question | Run `luseen approve` with stdin not a TTY | Exit 2, and the question is still waiting |
-| TC-CLI-060 | FR-CLI-030 | e2e | A project | Run `luseen gui --help` | It lists `-C, --dir`, `--port`, `--no-open` and `--json`, and exit 0 |
-| TC-CLI-061 | FR-CLI-030 | e2e | A project | Run `luseen gui --port abc` | Exit 2, with the usage error |
 | TC-CLI-062 | FR-CLI-031 | e2e | A project | Run `luseen --help`, then pipe `{}` to `luseen session-link` | `session-link` isn't listed in help. The command exits 0 with empty stdout |
 | TC-CLI-063 | FR-CLI-032 | e2e | The built package | Read `package.json`; run `luseen --help`, `luseen guide` and `luseen skills <project>` on a sample project with no `.cclinic/` | The package name is `luseen` and its only `bin` entry is `luseen`. No output, and no file written under the project (`.luseen/`, `AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, `.claude/skills/`, `.mcp.json`, `.claude/settings.json`), contains `cclinic` in any letter case. `.mcp.json` has a `luseen` server running `npx luseen mcp`, and the hook matcher is `mcp__luseen__.*` |
-| TC-CLI-064 | FR-CLI-032 | unit | — | Read the name constants | Folder `.luseen`, ignore file `.luseenignore`, config folder `luseen`, MCP server `luseen`, resources `luseen://…`, markers `<!-- luseen:start -->`/`<!-- luseen:end -->`, skill mark `generated-by: luseen`, branch prefix `luseen/auto`, commit identity `luseen <luseen@localhost>`, header `x-luseen-token`, cookie prefix `luseen_token_`, suffixes `.luseen-tmp-` and `.luseen-old-` |
+| TC-CLI-064 | FR-CLI-032 | unit | — | Read the name constants | Folder `.luseen`, ignore file `.luseenignore`, config folder `luseen`, MCP server `luseen`, resources `luseen://…`, markers `<!-- luseen:start -->`/`<!-- luseen:end -->`, skill mark `generated-by: luseen`, branch prefix `luseen/auto`, commit identity `luseen <luseen@localhost>`, suffixes `.luseen-tmp-` and `.luseen-old-` |
 | TC-CLI-065 | FR-CLI-032 | integration | A project, with `LUSEEN_MODEL=haiku` set | Run a command that resolves the model | `haiku` is used, as `CCLINIC_MODEL` was before |
 | TC-CLI-066 | FR-CLI-033 | e2e | A project with `.cclinic/sdd/`, `.cclinic/tasks.db` holding one task, and `.cclinicignore`, and no `.luseen/` | Run `luseen tasks list --json` | `.cclinic/` and `.cclinicignore` no longer exist; `.luseen/sdd/` and `.luseen/tasks.db` have the same content as before; stdout lists the task; stderr has one line naming both moves and saying to commit them; exit 0 |
 | TC-CLI-067 | FR-CLI-033 | e2e | The project of TC-CLI-066 | Run `luseen --dry-run --yes` | Nothing is moved; stderr names the moves it would make |
@@ -80,7 +78,7 @@ Test cases for automation testers. Start each automated test's name with its `TC
 | TC-CLI-081 | FR-CLI-039 | integration | A repository whose newest commit changes only `.cclinic/` (or renames `.cclinic/` to `.luseen/`) | Read the project history | That commit isn't counted as a project change |
 | TC-CLI-082 | FR-CLI-038 | e2e | A project set up by cclinic with `--out docs/sdd`: its `AGENTS.md` section says specs are in `docs/sdd/specs/`, and an unedited cclinic skill names `docs/sdd` | Run `luseen tasks list` | The Luseen section and skill name `docs/sdd`, and neither names `.luseen/sdd` |
 | TC-CLI-083 | FR-CLI-033 | integration | A project with `.cclinic/`, `.luseen/` and `.cclinicignore`, and no `.luseenignore` | Run the move | Both folders are unchanged; `.cclinicignore` is now `.luseenignore` with the same content; the warning that `.cclinic/` is no longer read is shown |
-| TC-CLI-084 | FR-CLI-040 | e2e | An empty folder with only `.git`, no TTY, and the fake claude | Run `luseen --yes` | Exit 2 with the "Nothing to analyse in <path>" message naming `luseen` and `luseen gui`; the fake claude is never invoked |
+| TC-CLI-084 | FR-CLI-040 | e2e | An empty folder with only `.git`, no TTY, and the fake claude | Run `luseen --yes` | Exit 2 with the "Nothing to analyse in <path>" message naming `luseen` in a terminal and Claude Code; the fake claude is never invoked |
 | TC-CLI-085 | FR-CLI-040 | e2e | An empty folder | Run `luseen --dry-run --json` | Exit 0; the JSON has `"empty": true` and 0 files; nothing is written |
 | TC-CLI-086 | FR-CLI-040 | integration | An empty folder in a fake TTY | Run `luseen` and answer no; then run it again and answer yes | No creates nothing and exits 0; yes starts a new-project session at `brief` |
 | TC-CLI-087 | FR-CLI-001 | e2e | — | Run `luseen help` | It lists `install` and `uninstall` with the other commands |

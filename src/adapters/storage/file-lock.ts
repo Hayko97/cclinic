@@ -1,10 +1,10 @@
 /**
- * The file locks of luseen's runs, the workflow state and the GUI (FR-CLI-022, FR-AUTO-032, FR-MCP-045,
- * FR-GUI-007). A lock is created with its content in one step, taken over only when abandoned, and removed
+ * The file locks of luseen's runs, the workflow state and planning sessions (FR-CLI-022, FR-AUTO-032,
+ * FR-MCP-045). A lock is created with its content in one step, taken over only when abandoned, and removed
  * only by its holder, so two processes can never both hold it.
  */
 import { randomUUID } from "node:crypto";
-import { link, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { LOCK_RETRY_MS, LOCK_WRITE_GRACE_MS } from "../../core/constants/limits.js";
 import { LOCK_BREAKER_SUFFIX } from "../../core/constants/paths.js";
@@ -14,8 +14,6 @@ import { UsageError } from "../../core/errors.js";
 export type LockHolder = Readonly<Record<string, unknown>> & { readonly pid: number };
 
 export interface HeldLock {
-  /** Replaces the lock's extra fields, such as the GUI's port, in one step. */
-  readonly rewrite: (fields: Readonly<Record<string, unknown>>) => Promise<void>;
   /** Removes the lock, unless another process has since taken it over. */
   readonly release: () => Promise<void>;
 }
@@ -136,14 +134,13 @@ export async function takeLock(
   options: LockOptions,
 ): Promise<HeldLock> {
   const owner = randomUUID();
-  const contentWith = (extra: Readonly<Record<string, unknown>>) =>
-    JSON.stringify({ pid: process.pid, owner, ...extra });
+  const content = JSON.stringify({ pid: process.pid, owner, ...fields });
   for (;;) {
     if (options.signal.aborted)
       throw new UsageError(
         `Another luseen process holds ${lockFile}. Try again, or delete it if no luseen process is running.`,
       );
-    if (await createExclusive(lockFile, contentWith(fields))) break;
+    if (await createExclusive(lockFile, content)) break;
     const text = await readText(lockFile);
     if (text === undefined) {
       // Gone since, or not readable at all, such as a folder: try again, without spinning.
@@ -160,13 +157,6 @@ export async function takeLock(
   }
   const isMine = async () => parseHolder((await readText(lockFile)) ?? "")?.["owner"] === owner;
   return {
-    rewrite: async (extra) => {
-      // Never put back a lock that was removed or taken over meanwhile.
-      if (!(await isMine())) return;
-      const temporary = `${lockFile}.${owner}.tmp`;
-      await writeFile(temporary, contentWith(extra));
-      await rename(temporary, lockFile);
-    },
     release: async () => {
       if (await isMine()) await rm(lockFile, { force: true });
     },

@@ -1,12 +1,11 @@
 /** The files of an automated run in `.luseen/auto/<run-id>`, and the lock that allows one run at a time. */
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
   agentSessionSchema,
   type AgentSession,
-  type RunFiles,
   type RunState,
   type TaskRun,
   type UserAnswer,
@@ -19,7 +18,6 @@ import {
   RUN_LOGS_FOLDER,
   RUN_ID_PATTERN,
   RUN_ID_TIME_LENGTH,
-  RUN_FILE_MAX_CHARS,
   RUN_REPORT_FILE,
   RUN_SESSIONS_FOLDER,
   RUN_STATE_FILE,
@@ -174,19 +172,18 @@ export interface RunListing {
     readonly state: RunState;
     readonly sessions: AgentSession[];
     readonly isLive: boolean;
-    /** The process running a live run, from the run lock (FR-GUI-031). */
+    /** The process running a live run, from the run lock. */
     readonly pid: number | null;
   }[];
-  /** Run states and session files that couldn't be read, left out instead of failing (FR-GUI-014). */
+  /** Run states and session files that couldn't be read, left out instead of failing. */
   readonly problems: string[];
 }
 
 type RunEntry = RunListing["runs"][number];
 
 /**
- * Lists the project's runs, newest first, with their agents' sessions and whether each is still going
- * (FR-GUI-029, FR-GUI-068, FR-GUI-077). Every run is listed, since a task's cost and earlier agents come from
- * all of them. A finished run never changes, so it's read once; runs are read one at a time, so a long history
+ * Lists the project's runs, newest first, with their agents' sessions and whether each is still going. Every run
+ * is listed, since a task's cost and earlier agents come from all of them. A finished run never changes, so it's read once; runs are read one at a time, so a long history
  * can't exhaust open files.
  */
 export function createRunLister(target: string): () => Promise<RunListing> {
@@ -261,6 +258,36 @@ function answerFile(folder: string, taskId: number): string {
   return path.join(folder, RUN_ANSWERS_FOLDER, `task-${taskId}.json`);
 }
 
+/** FR-AUTO-059: a task the PM answered in the user's place may be answered by the user too, while its run goes on. */
+function isWaitingForAnswer(state: RunState, taskId: number): boolean {
+  return state.tasks.some(
+    (task) =>
+      task.taskId === taskId &&
+      (task.status === "needs-you" ||
+        (state.finishedAt === null &&
+          task.status !== "done" &&
+          // Read loosely, since runs saved before answers existed have none.
+          (task as Partial<RunState["tasks"][number]>).answers?.at(-1)?.by === "pm")),
+  );
+}
+
+/**
+ * FR-AUTO-064: the run whose question for the task waits for the user's answer, if any: the newest run that worked
+ * on the task, since a finished run's state never changes and a later run may have done the task since. A run that
+ * only skipped the task, as blocked, leaves the question with the run that asked it.
+ */
+export async function findRunWaitingForAnswer(target: string, taskId: number): Promise<string | undefined> {
+  // No runs yet means no questions.
+  const ids = (await readdir(autoFolder(target)).catch(() => [])).sort().reverse();
+  for (const id of ids) {
+    // A run whose state can't be read has no question to answer.
+    const state = await readRunState(target, id).catch(() => undefined);
+    const worked = state?.tasks.some((task) => task.taskId === taskId && task.status !== "skipped") === true;
+    if (state !== undefined && worked) return isWaitingForAnswer(state, taskId) ? id : undefined;
+  }
+  return undefined;
+}
+
 /**
  * FR-AUTO-050: saves the user's answer to a task's question in a run's folder, where the run, or the next run that
  * continues it (FR-AUTO-049), takes it. The task must be waiting for the user in that run.
@@ -268,14 +295,7 @@ function answerFile(folder: string, taskId: number): string {
 export async function saveRunAnswer(target: string, runId: string, taskId: number, answer: string): Promise<void> {
   const state = RUN_ID_PATTERN.test(runId) ? await readRunState(target, runId) : undefined;
   if (state === undefined) throw new UsageError(`Automated run ${runId} doesn't exist.`);
-  // FR-AUTO-059: a task the PM answered in the user's place may be answered by the user too, while its run goes on.
-  const isAnswerable = (task: RunState["tasks"][number]): boolean =>
-    // Read loosely, since runs saved before answers existed have none.
-    task.status === "needs-you" ||
-    (state.finishedAt === null &&
-      task.status !== "done" &&
-      (task as Partial<RunState["tasks"][number]>).answers?.at(-1)?.by === "pm");
-  if (!state.tasks.some((task) => task.taskId === taskId && isAnswerable(task))) {
+  if (!isWaitingForAnswer(state, taskId)) {
     throw new UsageError(`Task ${taskId} isn't waiting for your answer in run ${runId}.`);
   }
   const text = answer.trim();
@@ -312,55 +332,4 @@ export async function takeRunAnswer(folder: string, taskId: number): Promise<str
   }
   const answer = savedAnswerSchema.safeParse(parsed);
   return answer.success ? answer.data.answer : undefined;
-}
-
-/** The newest part of a saved file, so one huge log can't fill the page (FR-GUI-032). */
-function newestPart(text: string): { readonly text: string; readonly isTruncated: boolean } {
-  if (text.length <= RUN_FILE_MAX_CHARS) return { text, isTruncated: false };
-  const part = text.slice(text.length - RUN_FILE_MAX_CHARS);
-  // It starts at a whole line, so no line is shown cut in half.
-  return { text: part.slice(part.indexOf("\n") + 1), isTruncated: true };
-}
-
-/**
- * A run's file, or undefined when it isn't there. Any other failure is reported with the file's name, not shown as
- * a missing or empty file (FR-GUI-014).
- */
-async function readRunFile(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new UsageError(`${file} can't be read: ${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
-  }
-}
-
-/**
- * FR-GUI-032: a run's report and agent logs, redacted again in case a file was edited by hand. Undefined when
- * there's no such run. The ID must be a run ID, so it can't name another folder.
- */
-export async function readRunFiles(target: string, runId: string): Promise<RunFiles | undefined> {
-  if (!RUN_ID_PATTERN.test(runId)) return undefined;
-  const folder = runFolder(target, runId);
-  if ((await readRunFile(path.join(folder, RUN_STATE_FILE))) === undefined) return undefined;
-  const report = await readRunFile(path.join(folder, RUN_REPORT_FILE));
-  const listing = await listFolder(path.join(folder, RUN_LOGS_FOLDER));
-  // A logs folder that can't be read is reported, not shown as a run with no logs.
-  if (listing.kind === "unreadable") throw new UsageError(listing.problem);
-  // Only files are logs; anything else in the folder, such as a folder, isn't one. One that can't be checked is
-  // kept, so reading it reports why.
-  const names = [];
-  for (const name of [...listing.names].sort())
-    if ((await stat(path.join(folder, RUN_LOGS_FOLDER, name)).catch(() => undefined))?.isFile() !== false)
-      names.push(name);
-  const logs = await Promise.all(
-    names.map(async (name) => ({
-      name,
-      ...newestPart(redact((await readRunFile(path.join(folder, RUN_LOGS_FOLDER, name))) ?? "").text),
-    })),
-  );
-  const shownReport = report === undefined ? undefined : newestPart(redact(report).text);
-  return { report: shownReport?.text ?? null, reportIsTruncated: shownReport?.isTruncated ?? false, logs };
 }

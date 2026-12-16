@@ -2,7 +2,7 @@
 
 What a coding agent does after `luseen` setup, from your prompt to a commit.
 
-Source of truth: the workflow in [`AGENTS.md`](AGENTS.md), the skills in [`.agents/skills/`](.agents/skills/), and the [mcp-server](.luseen/sdd/specs/mcp-server/spec.md) spec. For the setup itself, see [SETUP_FLOW.md](SETUP_FLOW.md). For planning tasks, see [PLANNING_FLOW.md](PLANNING_FLOW.md). For runs with no human, see [AUTO_FLOW.md](AUTO_FLOW.md). For the web page, see [GUI_FLOW.md](GUI_FLOW.md).
+Source of truth: the workflow in [`AGENTS.md`](AGENTS.md), the skills in [`.agents/skills/`](.agents/skills/), and the [mcp-server](.luseen/sdd/specs/mcp-server/spec.md) spec. For the setup itself, see [SETUP_FLOW.md](SETUP_FLOW.md). For planning tasks, see [PLANNING_FLOW.md](PLANNING_FLOW.md). For runs with no human, see [AUTO_FLOW.md](AUTO_FLOW.md). To watch a change in Claude Code, see [section 8](#8-watching-it-in-the-process-pane).
 
 ---
 
@@ -175,17 +175,19 @@ begin → spec ─[G1]→ implement → qa ─[G2]→ review ─[G3]→ preview 
 | G5 change approved | You approve the finished change                | You: `approve` or `request changes`      |
 | G6 commit agreed   | You agree to commit                            | You: `yes` or `no`                       |
 
-You answer a waiting gate in your agent's own prompt, with `luseen approve` in a terminal, or with the buttons in the GUI's task panel. The state of each change is kept in `.luseen/workflow/`.
+You answer a waiting gate in your agent's own prompt: Claude Code asks it as a question card. If your agent can't ask it, answer it with `luseen approve` in a terminal. The state of each change is kept in `.luseen/workflow/`.
 
 ---
 
-## 8. Watching it in the GUI
+## 8. Watching it in the process pane
 
-`luseen gui` shows the same work on its canvas ([GUI_FLOW.md](GUI_FLOW.md)):
+In Claude Code, the process pane (plugin `luseen-pane`, `/process`) shows the same work beside the chat. `luseen process` prints it in a terminal.
 
-- A task you work on in your own Claude Code session shows as **Manual**, with its workflow step and your session.
-- Each time your session calls a luseen MCP tool, a Claude Code hook (`luseen session-link`) records the session on the change, so the GUI can show its transcript, live and read-only.
-- A waiting gate shows in **Needs you** and in the task panel, where you can answer it.
+- The current change, with each step, its QA and review rounds, and who does it: you, the developer, QA, the reviewer or DevOps.
+- Your roadmaps, with the step each task is at.
+- A timeline of what happened.
+
+The pane only reads. You still answer gates in the chat, or with `luseen approve`. Each time your session calls a luseen MCP tool, a Claude Code hook (`luseen session-link`) records the session on the change. To see an earlier session's conversation, use Claude Code's own history (`claude --resume`).
 
 ---
 

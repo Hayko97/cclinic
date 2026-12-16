@@ -1,7 +1,8 @@
-/** Starts one child process for a GUI job, with an argument array and no shell (FR-GUI-013, FR-GUI-033). */
+/** Starts one child luseen process, such as a new project's setup step, with an argument array and no shell. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { EXIT_CODES } from "../../core/errors.js";
-import type { OutputStream } from "../../core/gui.js";
+
+export type OutputStream = "stdout" | "stderr";
 
 export interface StartedProcess {
   onOutput(listener: (stream: OutputStream, chunk: string) => void): void;
@@ -9,12 +10,12 @@ export interface StartedProcess {
   signal(name: "SIGINT" | "SIGTERM"): void;
 }
 
-/** Jobs still running, which are stopped if the GUI's process exits before it could stop them itself. */
+/** Children still running, which are stopped if luseen's process exits before it could stop them itself. */
 const running = new Set<ChildProcess>();
 let isExitHandlerAdded = false;
 
-/** FR-GUI-033: run when the GUI's process exits. Jobs run in their own process group, so nothing else would stop them. */
-export function stopRunningJobs(): void {
+/** Run when luseen's process exits. Children run in their own process group, so nothing else would stop them. */
+function stopRunningJobs(): void {
   for (const job of running) job.kill("SIGTERM");
 }
 
@@ -41,8 +42,8 @@ export function startProcess(
     env: options.environment,
     stdio: ["ignore", "pipe", "pipe"],
     shell: false,
-    // Its own process group, so Ctrl+C in the GUI's terminal reaches only the GUI, which then stops the
-    // job once. A second SIGINT would make luseen exit at once, skipping its own clean stop. Windows has
+    // Its own process group, so Ctrl+C in the terminal reaches only luseen, which then stops the
+    // child once. A second SIGINT would make luseen exit at once, skipping its own clean stop. Windows has
     // no process groups, and there it would only open a console window.
     detached: process.platform !== "win32",
     windowsHide: true,

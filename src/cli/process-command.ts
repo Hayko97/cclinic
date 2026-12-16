@@ -53,7 +53,7 @@ export async function runProcessCommand(
   const documentsFolder = path.relative(target, paths.out).split(path.sep).join(path.posix.sep);
   const store = openWorkflowStore(target);
   const read = await canvasSourcesReader(target)();
-  // FR-PANE-010: changes kept while their files are uncommitted are shown too, the GUI's canvas aside.
+  // FR-PANE-010: changes kept while their files are uncommitted are shown too.
   const canvas = { ...read, workflows: [...read.workflows, ...(await store.listEnded())] };
   const keys = [...new Set(canvas.workflows.map((state) => state.key))];
   const [events, facts, plans, settings, currentBranch] = await Promise.all([

@@ -49,7 +49,7 @@ flowchart LR
     A[1. Write<br/>README.md] --> B[2. luseen<br/>specs] --> C[3. luseen plan<br/>chat with PM] --> D[4. Agent builds<br/>task by task] --> E[5. luseen auto<br/>builds the rest]
 ```
 
-> **Starting from an empty folder?** Run `luseen` (or `luseen gui` and **Start a new project**). The PM interviews you, reads the documents you attach, and writes the brief as `README.md`. Approving the brief is the only click: luseen then writes the specs, sets up your coding agents, saves the first roadmap the PM proposes, and makes the design system when the project has screens, all in the same chat. Prefer to write the brief yourself? Follow the steps below.
+> **Starting from an empty folder?** Run `luseen` in a terminal, or open the folder in Claude Code and say what you want to build. The PM interviews you, reads the documents you attach, and writes the brief as `README.md`. Approving the brief is the only approval asked (if Claude Code can't ask it with a card, answer it with `luseen approve`): luseen then writes the specs, sets up your coding agents, saves the first roadmap the PM proposes, and makes the design system when the project has screens, all in the same chat. Prefer to write the brief yourself? Follow the steps below.
 
 ### 1. Create the folder and describe the idea
 
@@ -104,7 +104,7 @@ luseen plan                               # choose "New roadmap"
 luseen plan --attach docs/mockup.png      # or attach mockups and documents
 ```
 
-Also in `luseen gui` (**New roadmap**), or in Claude Code: "plan a roadmap for the first release" (or `/luseen:plan`).
+Or in Claude Code: "plan a roadmap for the first release" (or `/luseen:plan`).
 
 The PM is a chat. It reads your specs and files, asks a few questions at a time, recommends options, and proposes milestones and tasks. **Nothing is saved until you approve.** An example:
 
@@ -180,7 +180,7 @@ luseen auto --roadmap 1 --dry-run   # checks everything, starts nothing
 luseen auto --roadmap 1             # agents build the remaining tasks
 ```
 
-Agents work from the last commit, so a project that isn't committed yet is offered one commit first, with secrets such as `.env` kept out of Git (`--commit` makes it without asking). Agents then work on their own branches. Your branch isn't touched again and nothing is pushed. Read `.luseen/auto/<run-id>/report.md`, then merge `luseen/auto/<run-id>/run` yourself. Watch it live in `luseen gui`.
+Agents work from the last commit, so a project that isn't committed yet is offered one commit first, with secrets such as `.env` kept out of Git (`--commit` makes it without asking). Agents then work on their own branches. Your branch isn't touched again and nothing is pushed. Read `.luseen/auto/<run-id>/report.md`, then merge `luseen/auto/<run-id>/run` with Git, or ask Claude Code to. Watch it live in Claude Code's process pane (`/process`), or with `luseen process` in another terminal.
 
 New idea later? `luseen plan --task`, or ask your agent for it.
 
@@ -206,7 +206,6 @@ After [installing the plugin](#or-install-the-claude-code-plugin), use these in 
 | `/luseen:init`        | Set up luseen in this project               |
 | `/luseen:plan`        | Plan a roadmap or one task with the PM      |
 | `/luseen:status`      | Where the current change is, and open tasks |
-| `/luseen:gui`         | Open the web board                          |
 | `/luseen:create-spec` | Write a spec for a new feature              |
 | `/luseen:refine-spec` | Fix or update a spec                        |
 | `/luseen:ui-design`   | Create a design system or design a screen   |
@@ -225,7 +224,6 @@ Ask your agent (Claude Code, Codex, Cursor, Copilot, Gemini CLI) for a change. I
 ## Everyday commands
 
 ```bash
-luseen gui                         # web board: roadmaps, tasks, agents, questions
 luseen plan                        # plan a roadmap
 luseen plan --task                 # plan one task
 luseen tasks list                  # open tasks
@@ -234,7 +232,8 @@ luseen auto --roadmap 1 --dry-run  # check an AI run first
 luseen auto --roadmap 1            # agents build the roadmap on their own branch
 luseen environment                 # set up the local preview
 luseen design                      # create a design system
-luseen approve                     # answer a question your agent is waiting on
+luseen approve                     # answer a question your agent is waiting on, or a waiting brief
+luseen auto answer 5 "<answer>"     # answer a blocked task's question in an AI run
 luseen process                     # who does each step of the current change, roadmaps and a timeline
 ```
 
@@ -254,7 +253,7 @@ luseen skills          # update the agent skills in your project
 | Problem                              | Fix                                                       |
 | ------------------------------------ | --------------------------------------------------------- |
 | `luseen: command not found`          | Use `npx luseen`, or add `$(npm prefix -g)/bin` to `PATH` |
-| "Nothing to analyse in …"            | Empty folder in a script: run `luseen` or `luseen gui`    |
+| "Nothing to analyse in …"            | Empty folder in a script: run `luseen` in a terminal      |
 | `luseen plan`: `.luseen/sdd` missing | Run `luseen` first                                        |
 | Claude not found (exit 3)            | `claude auth login`, then `luseen doctor`                 |
 | Usage limit (exit 4)                 | Wait for the reset, run the same command again            |
@@ -268,7 +267,6 @@ luseen skills          # update the agent skills in your project
 | [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md) | How your agent takes a change to a commit |
 | [PLANNING_FLOW.md](PLANNING_FLOW.md)       | Planning with the PM                      |
 | [AUTO_FLOW.md](AUTO_FLOW.md)               | Running a roadmap with AI                 |
-| [GUI_FLOW.md](GUI_FLOW.md)                 | Every screen of the GUI                   |
 
 ## Developing luseen
 

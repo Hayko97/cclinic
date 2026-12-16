@@ -2,13 +2,12 @@
  * QA for roadmap-planning: test cases with no integration test yet, and edge cases found while exploring.
  * Tests named with a requirement ID and "QA" reproduce a defect: they assert what the spec says.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { confirm, select, text } from "@clack/prompts";
-import { chromium } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +22,6 @@ import { createReporter } from "../../src/cli/reporter.js";
 import { newPlanSession, parseChatInput, type PlanSession, type RoadmapProposal } from "../../src/core/planning.js";
 import { beginChange, stateKey } from "../../src/core/workflow.js";
 import { agentHarness, makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
-import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
 vi.mock("@clack/prompts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@clack/prompts")>()),
@@ -38,21 +36,18 @@ const confirmMock = vi.mocked(confirm);
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const SLOW = 90_000;
-const WAIT = { timeout: 30_000, interval: 100 };
 /** No process has this ID: process IDs are far smaller on every supported system. */
 const ENDED_PID = 2 ** 30;
 
 const isTty = process.stdin.isTTY;
-const running: TestGui[] = [];
 beforeAll(() => {}, SLOW);
 beforeEach(() => {
   process.stdin.isTTY = true;
 });
-afterEach(async () => {
+afterEach(() => {
   process.stdin.isTTY = isTty;
   vi.resetAllMocks();
   vi.restoreAllMocks();
-  await Promise.all(running.splice(0).map((gui) => gui.stop()));
 });
 
 const planned = (key: string, dependsOn: (string | number)[] = []) => ({
@@ -314,31 +309,6 @@ describe("QA: approving while another place holds the session", () => {
     expect(roadmapTitles(root)).toEqual(["Launch", "Portal"]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
   });
-
-  it(
-    "TC-PLAN-066 (GUI part): a proposal Claude Code left waiting is approved from the GUI while Claude Code holds the session",
-    async () => {
-      const root = project();
-      const { call } = await host(root);
-      const planId = String((await call("plan_begin", { target: { kind: "new-roadmap" }, request: "x" }))["planId"]);
-      await call("plan_propose", { planId, proposal: roadmap });
-      const harness = agentHarness({ rules: [] });
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      const view = JSON.parse((await sendTo(gui, "GET", "/api/plan")).body) as {
-        plan: { sessions: { id: string; heldBy: string | null; hasProposal: boolean }[] };
-      };
-      expect(view.plan.sessions).toEqual([
-        expect.objectContaining({ id: planId, heldBy: "claude-code", hasProposal: true }),
-      ]);
-      const approved = await sendTo(gui, "POST", "/api/plan/approve", { planId });
-      expect(approved.status).toBe(200);
-      expect(roadmapTitles(root)).toEqual(["Launch", "Portal"]);
-      expect(await call("plan_status", { planId })).toMatchObject({ sessionStatus: "approved" });
-      expect(harness.calls()).toHaveLength(0);
-    },
-    SLOW,
-  );
 });
 
 describe("QA: a session whose Claude transcript is gone", () => {
@@ -365,31 +335,6 @@ describe("QA: a session whose Claude transcript is gone", () => {
     expect(String(error)).toMatch(/cancel/i);
     expect(harness.calls()).toHaveLength(0);
   });
-
-  it(
-    "Edge case (GUI): the GUI names it as unavailable instead of driving it as a new Claude session",
-    async () => {
-      const root = project();
-      const session = await goneSession(root);
-      const harness = agentHarness({ rules: [says("Who are you?")] });
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      await sendTo(gui, "POST", "/api/plan/open", { planId: session.id });
-      const sent = await sendTo(gui, "POST", "/api/plan/message", { text: "Patients" });
-      await vi.waitFor(async () => {
-        const view = JSON.parse((await sendTo(gui, "GET", "/api/plan")).body) as { plan: { turn: unknown } };
-        if (view.plan.turn !== null) throw new Error("working");
-      }, WAIT);
-      // Whatever the GUI shows, it mustn't start the PM without its instructions as if this were a first turn.
-      const started = harness.calls().find((item) => item.args.includes("--session-id"));
-      expect(
-        started === undefined || started.prompt.includes("product-engineer"),
-        "PM started with no instructions",
-      ).toBe(true);
-      expect(sent.status).toBe(409);
-    },
-    SLOW,
-  );
 });
 
 describe("QA: attachment names", () => {
@@ -418,50 +363,6 @@ describe("QA: attachment names", () => {
     expect(contents.sort()).toEqual(["lower", "upper"]);
     expect(existsSync(path.join(root, stored[0]?.path ?? ""))).toBe(true);
   });
-});
-
-describe("QA: Needs you in the browser", () => {
-  it(
-    "TC-GUI-131: a chat waiting for the user's reply is opened from Needs you with its whole conversation, and cancelling ends it with nothing saved",
-    async () => {
-      const root = project();
-      const harness = agentHarness({ rules: [says("Who pays?")] });
-      const gui = await startTestGui(root, {}, {}, harness.environment);
-      running.push(gui);
-      await sendTo(gui, "POST", "/api/plan", {
-        target: { kind: "new-roadmap" },
-        model: "sonnet",
-        effort: "low",
-        text: "Add checkout",
-      });
-      await vi.waitFor(async () => {
-        const view = JSON.parse((await sendTo(gui, "GET", "/api/plan")).body) as { plan: { turn: unknown } };
-        if (view.plan.turn !== null) throw new Error("working");
-      }, WAIT);
-      const browser = await chromium.launch();
-      try {
-        const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-        await page.goto(`http://127.0.0.1:${gui.port}/?token=${gui.token}`);
-        await page.locator('[data-key="task-1"]').waitFor();
-        await page.locator("#needs-you").click();
-        const item = page.locator(".needs-item", { hasText: "The PM" });
-        await item.getByRole("button", { name: "Open" }).click();
-        const panel = page.locator("#plan-panel");
-        await expect.poll(() => panel.textContent(), WAIT).toContain("Who pays?");
-        expect(await panel.textContent()).toContain("Add checkout");
-        // The ⋯ menu holds Cancel session (FR-PLAN-034).
-        await panel.getByRole("button", { name: "More" }).click();
-        const cancel = panel.getByRole("menuitem", { name: /cancel/i });
-        await expect.poll(() => cancel.count(), { timeout: 5_000 }).toBeGreaterThan(0);
-        await cancel.first().click();
-        await expect.poll(async () => (await openPlanStore(root).read("plan-1"))?.status, WAIT).toBe("cancelled");
-        expect(roadmapTitles(root)).toEqual(["Launch"]);
-      } finally {
-        await browser.close();
-      }
-    },
-    SLOW,
-  );
 });
 
 describe("QA run 2: fixes from run 1, and what's around them", () => {
@@ -517,62 +418,6 @@ describe("QA run 2: fixes from run 1, and what's around them", () => {
   });
 
   it(
-    "FR-PLAN-022 (QA run 2, GUI): a first message naming an upload that isn't there is refused and starts no session",
-    async () => {
-      const root = project();
-      const harness = agentHarness({ rules: [says("Hi.")] });
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      const started = await sendTo(gui, "POST", "/api/plan", {
-        target: { kind: "new-roadmap" },
-        model: "sonnet",
-        effort: "low",
-        text: "Look at this",
-        uploads: ["upload-0123456789abcdef"],
-      });
-      expect(started.status).toBeGreaterThanOrEqual(400);
-      expect(await sessions(root)).toEqual([]);
-      expect(harness.calls()).toHaveLength(0);
-    },
-    SLOW,
-  );
-
-  it(
-    "FR-PLAN-038 (QA run 2, GUI): Cancel session during a running turn ends the PM and closes the session with nothing saved",
-    async () => {
-      const root = project();
-      const pids = path.join(makeTempFolder(), "pids");
-      const harness = agentHarness({ rules: [says("Late", { delayMs: 20_000 })], env: { FAKE_CLAUDE_PIDS: pids } });
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      await sendTo(gui, "POST", "/api/plan", {
-        target: { kind: "new-roadmap" },
-        model: "sonnet",
-        effort: "low",
-        text: "Add checkout",
-      });
-      await vi.waitFor(() => {
-        if (!existsSync(pids)) throw new Error("no PM yet");
-      }, WAIT);
-      const cancelled = await sendTo(gui, "POST", "/api/plan/cancel", { planId: "plan-1" });
-      expect(cancelled.status).toBe(200);
-      expect((await openPlanStore(root).read("plan-1"))?.status).toBe("cancelled");
-      const pid = Number(readFileSync(pids, "utf8").trim());
-      await vi.waitFor(() => {
-        let alive = true;
-        try {
-          process.kill(pid, 0);
-        } catch {
-          alive = false;
-        }
-        if (alive) throw new Error("PM still running");
-      }, WAIT);
-      expect(roadmapTitles(root)).toEqual(["Launch"]);
-    },
-    SLOW,
-  );
-
-  it(
     "FR-PLAN-014 (QA run 2): a session stopped in its first turn, before Claude wrote a transcript, can be resumed and answered",
     async () => {
       const root = project();
@@ -623,79 +468,9 @@ describe("QA run 2: fixes from run 1, and what's around them", () => {
   });
 });
 
-describe("QA run 2: Cancel session in the browser", () => {
+describe("QA run 3: TC-PLAN-069, TC-PLAN-070, and fixes from run 2", () => {
   it(
-    "FR-GUI-024 (QA run 2): Cancel session in the panel's header ends a session while the PM works, and isn't offered for one held in a terminal",
-    async () => {
-      const root = project();
-      const harness = agentHarness({ rules: [says("Late", { delayMs: 20_000 })] });
-      const gui = await startTestGui(root, {}, {}, harness.environment);
-      running.push(gui);
-      const browser = await chromium.launch();
-      try {
-        const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-        await page.goto(`http://127.0.0.1:${gui.port}/?token=${gui.token}`);
-        await page.locator('[data-key="task-1"]').waitFor();
-        await page.locator("#plan-open").click();
-        await page.locator("#plan-text").fill("Add checkout");
-        await page.locator("#plan-text").press("Enter");
-        const cancel = page.locator("#plan-cancel-session");
-        // The ⋯ menu holds Cancel session (FR-PLAN-034).
-        await expect.poll(() => page.locator("#plan-more").isEnabled(), WAIT).toBe(true);
-        await page.locator("#plan-more").click();
-        await expect.poll(() => cancel.isVisible(), WAIT).toBe(true);
-        await cancel.click();
-        await expect.poll(async () => (await openPlanStore(root).read("plan-1"))?.status, WAIT).toBe("cancelled");
-        expect(roadmapTitles(root)).toEqual(["Launch"]);
-
-        const transcript = path.join(makeTempFolder(), "u-held.jsonl");
-        writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: "Held" } })}\n`);
-        const held = await openPlanStore(root).create((id) =>
-          newPlanSession({
-            id,
-            target: { kind: "new-roadmap" },
-            summary: "Held",
-            holder: { place: "terminal", pid: process.pid },
-            claudeSessionId: "u-held",
-            transcriptPath: transcript,
-            now: new Date().toISOString(),
-          }),
-        );
-        await page.locator("#plan-sessions-button").click();
-        const heldItem = page.locator(`#plan-sessions-menu [data-plan-id="${held.id}"] [role=menuitem]`);
-        await expect.poll(() => heldItem.count(), WAIT).toBe(1);
-        await heldItem.click();
-        await expect.poll(() => page.locator("#plan-subtitle").textContent(), WAIT).toContain(held.id);
-        if (await page.locator("#plan-more").isEnabled()) await page.locator("#plan-more").click();
-        expect(await cancel.isVisible()).toBe(false);
-      } finally {
-        await browser.close();
-      }
-    },
-    SLOW,
-  );
-});
-
-describe("QA run 3: TC-PLAN-069 to TC-PLAN-071, and fixes from run 2", () => {
-  /** A process that runs until killed, standing in for a live `luseen plan` in another terminal. */
-  function liveTerminal(): { pid: number; stop: () => void } {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    return { pid: child.pid ?? 0, stop: () => child.kill("SIGKILL") };
-  }
-
-  async function idle(
-    gui: TestGui,
-  ): Promise<{ plan: Record<string, unknown> & { open: Record<string, unknown> | null } }> {
-    let view: { plan: Record<string, unknown> & { open: Record<string, unknown> | null } } | undefined;
-    await vi.waitFor(async () => {
-      view = JSON.parse((await sendTo(gui, "GET", "/api/plan")).body) as typeof view;
-      if (view?.plan["turn"] !== null) throw new Error("working");
-    }, WAIT);
-    return view as NonNullable<typeof view>;
-  }
-
-  it(
-    "TC-PLAN-069: a first message naming a missing file is refused naming it, creates no session, and is asked again; the GUI refuses an unknown upload and creates no session",
+    "TC-PLAN-069: a first message naming a missing file is refused naming it, creates no session, and is asked again",
     async () => {
       const root = project();
       const harness = agentHarness({ rules: [says("Hi.")] });
@@ -714,22 +489,6 @@ describe("QA run 3: TC-PLAN-069 to TC-PLAN-071, and fixes from run 2", () => {
       expect(harness.calls()[0]?.prompt).toContain("Look at this instead");
       expect(harness.calls()[0]?.prompt).not.toContain("missing.pdf");
       expect(await sessions(root)).toHaveLength(1);
-
-      const guiRoot = project();
-      const guiHarness = agentHarness({ rules: [says("Hi.")] });
-      const gui = await startTestGui(guiRoot, {}, { every: () => () => undefined }, guiHarness.environment);
-      running.push(gui);
-      const started = await sendTo(gui, "POST", "/api/plan", {
-        target: { kind: "new-roadmap" },
-        model: "sonnet",
-        effort: "low",
-        text: "Look at this",
-        uploads: ["upload-0123456789abcdef"],
-      });
-      expect(started.status).toBeGreaterThanOrEqual(400);
-      expect(started.status).toBeLessThan(500);
-      expect(await sessions(guiRoot)).toEqual([]);
-      expect(guiHarness.calls()).toHaveLength(0);
     },
     SLOW,
   );
@@ -761,36 +520,7 @@ describe("QA run 3: TC-PLAN-069 to TC-PLAN-071, and fixes from run 2", () => {
   );
 
   it(
-    "TC-PLAN-070 (GUI): opening such a session in the GUI sends the first prompt again with --session-id",
-    async () => {
-      const root = project();
-      const harness = agentHarness({ rules: [{ hang: true, beforeTranscript: true }, says("Hello from the GUI.")] });
-      selectMock.mockResolvedValueOnce("new");
-      typing("Add exports");
-      await plan(root, harness, { timeoutMinutes: 0.02 }).catch(() => undefined);
-      const [session] = await sessions(root);
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      const opened = await sendTo(gui, "POST", "/api/plan/open", {
-        planId: session?.id,
-        model: "sonnet",
-        effort: "low",
-      });
-      expect(opened.status).toBe(200);
-      await idle(gui);
-      const [first, again] = harness.calls();
-      expect(again?.args).toContain("--session-id");
-      expect(again?.args).not.toContain("--resume");
-      expect(again?.prompt).toBe(first?.prompt);
-      const view = await idle(gui);
-      expect(view.plan.open?.["unavailable"]).toBeNull();
-      expect((await openPlanStore(root).read(session?.id ?? ""))?.pendingFirstMessage).toBeNull();
-    },
-    SLOW,
-  );
-
-  it(
-    "TC-PLAN-070 (lost): a session with no transcript and no kept first message is named unavailable and offered for cancelling, in the terminal and the GUI",
+    "TC-PLAN-070 (lost): a session with no transcript and no kept first message is named unavailable and offered for cancelling in the terminal",
     async () => {
       const root = project();
       const lost = await openPlanStore(root).create((id) =>
@@ -813,108 +543,6 @@ describe("QA run 3: TC-PLAN-069 to TC-PLAN-071, and fixes from run 2", () => {
       expect(String(error)).toContain("can't be found");
       expect(harness.calls()).toHaveLength(0);
       expect((await openPlanStore(root).read(lost.id))?.status).toBe("open");
-
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      await sendTo(gui, "POST", "/api/plan/open", { planId: lost.id, model: "sonnet", effort: "low" });
-      const view = await idle(gui);
-      expect(String(view.plan.open?.["unavailable"])).toContain("can't be found");
-      expect((await sendTo(gui, "POST", "/api/plan/message", { text: "Hello" })).status).toBe(409);
-      expect((await sendTo(gui, "POST", "/api/plan/cancel", { planId: lost.id })).status).toBe(200);
-      expect((await openPlanStore(root).read(lost.id))?.status).toBe("cancelled");
-      expect(harness.calls()).toHaveLength(0);
-    },
-    SLOW,
-  );
-
-  it(
-    "TC-PLAN-071: cancelling from the GUI a session a live terminal holds with no proposal is refused naming the terminal; with a proposal waiting it can be answered",
-    async () => {
-      const root = project();
-      const terminal = liveTerminal();
-      try {
-        const store = openPlanStore(root);
-        const held = await store.create((id) =>
-          newPlanSession({
-            id,
-            target: { kind: "new-roadmap" },
-            summary: "Held",
-            holder: { place: "terminal", pid: terminal.pid },
-            claudeSessionId: "u-held-071",
-            transcriptPath: null,
-            now: new Date().toISOString(),
-          }),
-        );
-        const { call } = await host(root);
-        const waitingId = String(
-          (await call("plan_begin", { target: { kind: "new-roadmap" }, request: "x" }))["planId"],
-        );
-        await call("plan_propose", { planId: waitingId, proposal: roadmap });
-        const cancelId = String(
-          (await call("plan_begin", { target: { kind: "new-roadmap" }, request: "y" }))["planId"],
-        );
-        await call("plan_propose", { planId: cancelId, proposal: roadmap });
-        for (const id of [waitingId, cancelId]) {
-          await store.update(id, (current) => ({
-            save: { ...current, holder: { place: "terminal", pid: terminal.pid } },
-            value: undefined,
-          }));
-        }
-        const gui = await startTestGui(root, {}, { every: () => () => undefined }, agentHarness().environment);
-        running.push(gui);
-
-        const refused = await sendTo(gui, "POST", "/api/plan/cancel", { planId: held.id });
-        expect(refused.status).toBe(409);
-        expect(refused.body).toMatch(/terminal/i);
-        expect((await store.read(held.id))?.status).toBe("open");
-        expect((await store.read(held.id))?.holder).toEqual({ place: "terminal", pid: terminal.pid });
-
-        const approved = await sendTo(gui, "POST", "/api/plan/approve", { planId: waitingId });
-        expect(approved.status).toBe(200);
-        expect((await store.read(waitingId))?.status).toBe("approved");
-        expect(roadmapTitles(root)).toEqual(["Launch", "Portal"]);
-
-        const cancelled = await sendTo(gui, "POST", "/api/plan/cancel", { planId: cancelId });
-        expect(cancelled.status).toBe(200);
-        expect((await store.read(cancelId))?.status).toBe("cancelled");
-        expect(roadmapTitles(root)).toEqual(["Launch", "Portal"]);
-      } finally {
-        terminal.stop();
-      }
-    },
-    SLOW,
-  );
-
-  it(
-    "FR-PLAN-032 (QA run 3): once the holding terminal has ended, the GUI can cancel the session",
-    async () => {
-      const root = project();
-      const terminal = liveTerminal();
-      const held = await openPlanStore(root).create((id) =>
-        newPlanSession({
-          id,
-          target: { kind: "new-roadmap" },
-          summary: "Held",
-          holder: { place: "terminal", pid: terminal.pid },
-          claudeSessionId: "u-held-dead",
-          transcriptPath: null,
-          now: new Date().toISOString(),
-        }),
-      );
-      terminal.stop();
-      await vi.waitFor(() => {
-        let alive = true;
-        try {
-          process.kill(terminal.pid, 0);
-        } catch {
-          alive = false;
-        }
-        if (alive) throw new Error("still running");
-      }, WAIT);
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, agentHarness().environment);
-      running.push(gui);
-      expect((await sendTo(gui, "POST", "/api/plan/cancel", { planId: held.id })).status).toBe(200);
-      expect((await openPlanStore(root).read(held.id))?.status).toBe("cancelled");
     },
     SLOW,
   );
@@ -942,61 +570,6 @@ describe("QA run 3: TC-PLAN-069 to TC-PLAN-071, and fixes from run 2", () => {
       expect(harness.calls()).toHaveLength(1);
       expect(harness.calls()[0]?.prompt).toContain("Add SSO");
       sessionsWhenAsked = [];
-    },
-    SLOW,
-  );
-
-  it(
-    "FR-PLAN-014 (QA run 3, GUI): a first turn stopped before Claude wrote a transcript refuses a new message, and Retry sends the first prompt again with --session-id",
-    async () => {
-      const root = project();
-      const harness = agentHarness({ rules: [{ hang: true, beforeTranscript: true }, says("Hi there.")] });
-      const gui = await startTestGui(root, {}, { every: () => () => undefined }, harness.environment);
-      running.push(gui);
-      const request = { target: { kind: "new-roadmap" }, model: "sonnet", effort: "low", text: "First idea" };
-      expect((await sendTo(gui, "POST", "/api/plan", request)).status).toBe(201);
-      await vi.waitFor(() => {
-        if (harness.calls().length === 0) throw new Error("no PM yet");
-      }, WAIT);
-      expect((await sendTo(gui, "POST", "/api/plan/stop", {})).status).toBe(200);
-      await idle(gui);
-      expect((await openPlanStore(root).read("plan-1"))?.pendingFirstMessage).toContain("First idea");
-      const sent = await sendTo(gui, "POST", "/api/plan/message", { text: "Second" });
-      expect(sent.status).toBe(409);
-      expect(sent.body).toContain("Retry");
-      expect((await sendTo(gui, "POST", "/api/plan/retry", {})).status).toBe(200);
-      await idle(gui);
-      const [first, again] = harness.calls();
-      expect(harness.calls()).toHaveLength(2);
-      expect(again?.args).toContain("--session-id");
-      expect(again?.prompt).toBe(first?.prompt);
-      expect(again?.prompt).not.toContain("Second");
-    },
-    SLOW,
-  );
-
-  it(
-    "FR-PLAN-022 (QA run 3, GUI): a start refused for an unknown upload keeps the valid upload it named for the next start",
-    async () => {
-      const root = project();
-      const gui = await startTestGui(
-        root,
-        {},
-        { every: () => () => undefined },
-        agentHarness({ rules: [says("Got it.")] }).environment,
-      );
-      running.push(gui);
-      const uploaded = await sendTo(gui, "POST", "/api/plan/uploads", {
-        name: "notes.md",
-        contentBase64: Buffer.from("# Notes").toString("base64"),
-      });
-      const { id } = (JSON.parse(uploaded.body) as { upload: { id: string } }).upload;
-      const request = { target: { kind: "new-roadmap" }, model: "sonnet", effort: "low", text: "See notes" };
-      const refused = await sendTo(gui, "POST", "/api/plan", { ...request, uploads: [id, "upload-0123456789abcdef"] });
-      expect(refused.status).toBe(409);
-      expect(await sessions(root)).toEqual([]);
-      expect((await sendTo(gui, "POST", "/api/plan", { ...request, uploads: [id] })).status).toBe(201);
-      expect((await openPlanStore(root).read("plan-1"))?.attachments.map((item) => item.name)).toEqual(["notes.md"]);
     },
     SLOW,
   );

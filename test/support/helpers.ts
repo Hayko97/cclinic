@@ -1,9 +1,5 @@
 /** Shared test helpers: temp projects, sample documents and a fake LLM provider. */
-import type { CanvasPorts } from "../../src/application/gui-canvas.js";
-import type { AnswerPorts } from "../../src/application/gui-answers.js";
-import type { Planner } from "../../src/application/gui-planning.js";
 import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
-import { UsageError } from "../../src/core/errors.js";
 import { answerPending } from "../../src/core/workflow.js";
 import {
   chmodSync,
@@ -328,56 +324,6 @@ export function agentHarness(
       : [];
   return { context, controller, environment, output, calls, bin, recordFile: record };
 }
-
-/** A canvas for GUI tests that don't use it: empty, and never asked to save or read a transcript. */
-export const EMPTY_CANVAS: CanvasPorts = {
-  readSources: () =>
-    Promise.resolve({ overview: { roadmaps: [], unassigned: [] }, runs: [], workflows: [], problems: [] }),
-  readLayout: () => Promise.resolve(undefined),
-  hasDocuments: () => true,
-  updateLayout: () => Promise.resolve(),
-  locateTranscript: () => Promise.resolve({ kind: "missing" }),
-  readTranscript: () =>
-    Promise.resolve({ lines: [], next: { offset: 0, fileId: "" }, isRestart: false, isTruncated: false }),
-  readTranscriptTail: () => Promise.resolve({ lines: [], modifiedAt: new Date(0) }),
-  readLimits: () => Promise.resolve(null),
-  now: () => new Date(0),
-  every: () => () => undefined,
-};
-
-/** No changes to answer, for GUI tests that don't answer questions. */
-export const NO_ANSWERS: AnswerPorts = {
-  update: (_key, decide) => Promise.resolve(decide(undefined).value),
-  now: () => new Date(0),
-};
-
-const NOT_PLANNING = (): Promise<never> => Promise.reject(new UsageError("Planning isn't part of this test."));
-
-/** A planner for GUI tests that don't plan: an empty panel, and every change refused. */
-export const NO_PLANNER: Planner = {
-  view: () => Promise.resolve({ open: null, sessions: [], turn: null, step: null, notice: null, version: 0 }),
-  subscribe: () => () => undefined,
-  start: NOT_PLANNING,
-  open: NOT_PLANNING,
-  newSession: NOT_PLANNING,
-  send: NOT_PLANNING,
-  proposeNow: NOT_PLANNING,
-  pick: NOT_PLANNING,
-  answer: NOT_PLANNING,
-  stop: () => {
-    throw new UsageError("Planning isn't part of this test.");
-  },
-  retry: NOT_PLANNING,
-  approve: NOT_PLANNING,
-  cancel: NOT_PLANNING,
-  continueWithoutDesign: NOT_PLANNING,
-  upload: NOT_PLANNING,
-  removeUpload: NOT_PLANNING,
-  attachment: () => Promise.resolve(undefined),
-  openId: () => null,
-  stream: () => () => undefined,
-  shutdown: () => Promise.resolve(),
-};
 
 /**
  * mcp-server FR-MCP-083: the question asked when a change starts. Tests that aren't about it answer it themselves,

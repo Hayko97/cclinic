@@ -1,5 +1,5 @@
 /**
- * A planning session with the PM, the same from `luseen plan`, the GUI and the MCP tools (spec: roadmap-planning):
+ * A planning session with the PM, the same from `luseen plan`, `luseen approve` and the MCP tools (spec: roadmap-planning):
  * driving one PM turn, and approving or cancelling a proposal.
  */
 import { BRIEF_FILE, PLAN_LIMITS, PROJECT_DOCS_FOLDER } from "../core/constants/agents.js";
@@ -9,7 +9,6 @@ import {
   ANSWER_LAST_MESSAGE,
   answerLastMessage,
   answerProblem,
-  answersMessage,
   buildFirstTurnPrompt,
   checkProposal,
   FIRST_MESSAGE_MARKER,
@@ -157,19 +156,6 @@ export async function pickAnswers(
   });
 }
 
-/** FR-PLAN-063: the message that sends the user's answers to the waiting questions, once each one is answered. */
-export async function answersToSend(
-  ports: Pick<DecisionPorts, "records">,
-  id: string,
-  answers: readonly (QuestionAnswer | null)[],
-): Promise<string> {
-  const session = await ports.records.read(id);
-  if (session === undefined) throw new UsageError(`There's no planning session ${id}.`);
-  const built = answersMessage(waitingQuestionsOf(session).questions, answers);
-  if ("problem" in built) throw new UsageError(built.problem);
-  return built.message;
-}
-
 /** FR-PLAN-032: takes the session for `holder`, or says where it's held. */
 export function takeSessionHold(
   ports: Pick<DecisionPorts, "records" | "now">,
@@ -213,7 +199,9 @@ export async function cancelSession(
     // FR-PLAN-056: a new project past its brief keeps what was already written.
     if (current.project !== null && current.project.phase !== "brief") message = keptFilesMessage(current);
     const holder = current.holder;
-    if (holder !== null && holder.pid !== by.pid && current.proposal === null && by.isRunning(holder.pid)) {
+    // FR-PLAN-032: answering a waiting proposal or brief isn't driving, so its holder doesn't refuse it.
+    const isWaiting = current.proposal !== null || current.project?.brief != null;
+    if (holder !== null && holder.pid !== by.pid && !isWaiting && by.isRunning(holder.pid)) {
       throw new UsageError(`Planning session ${id} is open in ${placeName(holder.place)}. Cancel it there.`);
     }
     return {
@@ -291,7 +279,7 @@ function isUsableReply(text: string): boolean {
  */
 export async function runTurn(ports: TurnPorts, id: string, message: string, count: TurnCount): Promise<TurnResult> {
   let session = await changeRecord(ports.records, id, (current) => {
-    // Approved or cancelled elsewhere meanwhile, such as from the GUI's Needs you (FR-PLAN-032).
+    // Approved or cancelled elsewhere meanwhile, such as with `luseen approve` (FR-PLAN-032).
     if (current.status !== "open") throw new SessionClosedError(id, current.status, current.outcome);
     // The first prompt is kept as `pendingFirstMessage`; a later message of the user's is kept until it's answered.
     // luseen's own notes, such as Retry's request, keep the user's message that's still waiting (FR-PLAN-014).

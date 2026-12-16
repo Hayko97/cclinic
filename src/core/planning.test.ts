@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_SKILLS } from "./agent-skills.js";
-import { toPlanChatItems } from "./gui.js";
 import {
   activitiesOfEvent,
-  answeredIn,
   answerProblem,
   answersMessage,
   parseQuestionInput,
@@ -737,7 +735,6 @@ describe("question cards", () => {
       { options: ["SMS"] },
     ]);
     expect("message" in built && built.message.split("\n")).toHaveLength(3);
-    expect("message" in built && answeredIn(built.message, questions)).not.toBeNull();
   });
 
   it("TC-PLAN-100: a set with a question unanswered, an empty Other, or a wrong choice is refused", () => {
@@ -749,18 +746,6 @@ describe("question cards", () => {
     expect(refused([{ options: ["Web"] }, { options: ["5 min"] }, { options: [] }])).toBe(true);
     expect(refused([{ options: ["Web"] }, { other: "x".repeat(2001) }, { options: ["SMS"] }])).toBe(true);
     expect(answerProblem(questions[0] as PlanQuestion, { options: ["Web"] })).toBeUndefined();
-  });
-
-  it("TC-PLAN-065: a sent answers message is read back per question; a message typed instead isn't", () => {
-    expect(answeredIn("Platform: Web\nSilence: 10 minutes\nChannels: Email, Push", questions)).toEqual([
-      "Web",
-      "10 minutes",
-      "Email, Push",
-    ]);
-    expect(answeredIn("Platform: Web\nSilence: 5 min\nChannels: an answer\non two lines", questions)?.[2]).toBe(
-      "an answer\non two lines",
-    );
-    expect(answeredIn("Let's talk about pricing first", questions)).toBeNull();
   });
 
   it("TC-PLAN-104: the terminal shows a question numbered, with recommended, descriptions and Other last", () => {
@@ -816,21 +801,5 @@ describe("question cards", () => {
       ])
         expect(prompt, `${target.kind}: ${part}`).toContain(part);
     }
-  });
-
-  it("TC-PLAN-108: plan_ask and AskUserQuestion calls carry their questions in the conversation; refused ones don't", () => {
-    const call = (tool: string, input: unknown) =>
-      toPlanChatItems([{ kind: "tool-call", tool, text: JSON.stringify(input), at: null }])[0];
-    const asked = { planId: "plan-1", questions: [questions[0]] };
-    expect(call("mcp__luseen__plan_ask", asked)?.questions?.[0]?.header).toBe("Platform");
-    const refused = call("mcp__luseen__plan_ask", { planId: "plan-1", questions: [] });
-    expect(refused).toMatchObject({ questions: null, isError: true });
-    expect(
-      call("AskUserQuestion", { questions: [{ header: "Stack", question: "Which?", options: [{ label: "Node" }] }] })
-        ?.questions,
-    ).toEqual([
-      { header: "Stack", question: "Which?", multiSelect: false, options: [{ label: "Node", description: "" }] },
-    ]);
-    expect(call("Read", { file_path: "a.md" })?.questions).toBeNull();
   });
 });

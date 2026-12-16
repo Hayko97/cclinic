@@ -98,7 +98,7 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
       specsListPath: ports.specsListPath,
     });
 
-  /** FR-PLAN-045: asks the user about an accepted proposal, or leaves it waiting for the GUI or `luseen approve`. */
+  /** FR-PLAN-045: asks the user about an accepted proposal, or leaves it waiting for `luseen approve`. */
   const decide = async (session: PlanSession): Promise<Reply> => {
     if (session.proposal === null) return refused("No proposal is waiting.");
     const asked = await ports.askUser({
@@ -108,7 +108,7 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
     if (asked.kind === "unsupported") {
       return reply(
         "waiting-for-approval",
-        'The proposal is saved as waiting. Ask the user to approve or cancel it in the GUI\'s Needs you, or by running "luseen approve" in their own terminal. Never run it yourself.',
+        'The proposal is saved as waiting. Ask the user to approve or cancel it by running "luseen approve" in their own terminal. Never run it yourself.',
       );
     }
     if (asked.kind === "declined" || asked.answer === "keep chatting") {
@@ -149,7 +149,7 @@ export function createPlanTools(ports: PlanToolPorts): readonly WorkflowTool[] {
     if (asked.kind === "unsupported") {
       return reply(
         "waiting-for-approval",
-        'The brief is saved as waiting. Ask the user to approve it in the GUI (run "npx luseen gui"), then call plan_status.',
+        'The brief is saved as waiting. Ask the user to approve it by running "luseen approve" in their own terminal, never run it yourself, then call plan_status.',
       );
     }
     if (asked.kind === "declined" || asked.answer === "keep chatting")

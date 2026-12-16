@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,7 +17,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
-import { AUTO_REQUIRED_SKILLS } from "../../src/core/constants/agents.js";
+import {
+  ANSWER_MAX_CHARS,
+  AUTO_FOLDER,
+  AUTO_REQUIRED_SKILLS,
+  RUN_ANSWERS_FOLDER,
+} from "../../src/core/constants/agents.js";
 import { beginChange } from "../../src/core/workflow.js";
 import { makeTempFolder, writeProject, type FakeClaudeRule } from "../support/helpers.js";
 
@@ -345,3 +351,75 @@ async function waitFor(check: () => boolean, timeoutMs = 20_000): Promise<void> 
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+describe("luseen auto answer", () => {
+  const failing: FakeClaudeRule[] = [
+    { match: "QA agent", times: 0, output: { result: "fail", failures: [], summary: "no" } },
+    ...approving,
+  ];
+
+  /** A run that ended needing the user for task 1, and its run ID. */
+  function blockedRun() {
+    const root = project();
+    const run = luseen([...base(root), "--json", "--max-attempts", "1"], environment(failing).env);
+    expect(run.code, run.stderr).toBe(1);
+    const parsed = JSON.parse(run.stdout) as { outcome: string; runBranch: string; report: string };
+    expect(parsed.outcome).toBe("needs-you");
+    const runId = parsed.runBranch.split("/")[2] ?? "";
+    return { root, runId, report: parsed.report };
+  }
+
+  const runFiles = (root: string) =>
+    readdirSync(path.join(root, AUTO_FOLDER), { recursive: true, encoding: "utf8" })
+      .sort()
+      .map((name) => {
+        const file = path.join(root, AUTO_FOLDER, name);
+        return statSync(file).isFile() ? `${name}:${readFileSync(file, "utf8")}` : name;
+      });
+
+  it("TC-AUTO-120, TC-AUTO-123: the answer is saved in the run that asked, with no Claude, and the next run acts on it", () => {
+    const { root, runId, report } = blockedRun();
+    expect(readFileSync(report, "utf8")).toContain('luseen auto answer 1 "<answer>"');
+    const terminal = luseen([...base(project()), "--max-attempts", "1"], environment(failing).env);
+    expect(terminal.code).toBe(1);
+    expect(terminal.stdout).toContain('Answer with: luseen auto answer 1 "<answer>"');
+    const branches = git(root, "branch", "--list");
+    const worktrees = git(root, "worktree", "list");
+    const quiet = environment(approving);
+    const answered = luseen(["auto", "answer", "1", "Use a mock", "-C", root], quiet.env);
+    expect(answered.code, answered.stderr).toBe(0);
+    expect(answered.stdout.trim()).toBe(`Sent your answer to task #1 (run ${runId}).`);
+    expect(existsSync(quiet.record)).toBe(false);
+    expect(git(root, "branch", "--list")).toBe(branches);
+    expect(git(root, "worktree", "list")).toBe(worktrees);
+    const saved = path.join(root, AUTO_FOLDER, runId, RUN_ANSWERS_FOLDER, "task-1.json");
+    expect(JSON.parse(readFileSync(saved, "utf8"))).toEqual({ answer: "Use a mock" });
+
+    const next = environment(approving);
+    const resumed = luseen([...base(root), "--json"], next.env);
+    expect(resumed.code, resumed.stderr).toBe(0);
+    const developer = readFileSync(next.record, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { prompt: string })
+      .find((call) => call.prompt.includes("developer agent"));
+    expect(developer?.prompt).toContain("Use a mock");
+  });
+
+  it("TC-AUTO-122: no waiting question, an empty answer or one too long exits 2 and changes no run", () => {
+    const { root } = blockedRun();
+    const before = runFiles(root);
+    const { env, record } = environment(approving);
+    for (const [args, reason] of [
+      [["5", "Yes"], "No automated run has a question waiting for task #5."],
+      [["1", ""], `An answer needs 1 to ${ANSWER_MAX_CHARS} characters.`],
+      [["1", "x".repeat(ANSWER_MAX_CHARS + 1)], `An answer needs 1 to ${ANSWER_MAX_CHARS} characters.`],
+    ] as const) {
+      const result = luseen(["auto", "answer", ...args, "-C", root], env);
+      expect(result.code, reason).toBe(2);
+      expect(result.stderr, reason).toContain(reason);
+    }
+    expect(runFiles(root)).toEqual(before);
+    expect(existsSync(record)).toBe(false);
+  });
+});

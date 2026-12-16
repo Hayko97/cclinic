@@ -417,7 +417,7 @@ export function enterStep(state: WorkflowState, to: Step, now: string): Outcome 
 
 /** FR-MCP-086: QA tools are refused while a change's QA is off. */
 export function qaOffRefusal(taskId: number | null): string {
-  return `Automated QA is off for this change, so nothing changed. The user can turn it on with \`luseen tasks qa ${taskId ?? "<id>"} on\` or in the GUI.`;
+  return `Automated QA is off for this change, so nothing changed. The user can turn it on with \`luseen tasks qa ${taskId ?? "<id>"} on\`.`;
 }
 
 /** FR-MCP-018: after a review doc, the spec is only approved or refined. */
@@ -893,12 +893,12 @@ export function withPending(state: WorkflowState, pending: PendingQuestion, now:
   return touch({ ...state, pending }, now);
 }
 
-/** Whether `question` is still the one waiting for an answer, so an answer to it may be recorded (FR-GUI-038). */
+/** Whether `question` is still the one waiting for an answer, so an answer to it may be recorded. */
 export function isStillWaiting(state: WorkflowState | undefined, question: string): boolean {
   return state?.pending?.question === question && state.pending.answer === null;
 }
 
-/** Records the user's answer to a waiting question, from `luseen approve` or the GUI (FR-MCP-029, FR-GUI-038). */
+/** Records the user's answer to a waiting question, from `luseen approve` or a question card (FR-MCP-029). */
 export function answerPending(state: WorkflowState, answer: string, notes: string | null, now: string): Outcome {
   if (state.pending === null) return { refusal: "No question is waiting." };
   if (!state.pending.answers.includes(answer)) return { refusal: `"${answer}" isn't one of the answers.` };

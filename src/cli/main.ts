@@ -2,7 +2,6 @@
 import { readFileSync } from "node:fs";
 import { Command, CommanderError, Option } from "commander";
 import { AUTO_LIMITS } from "../core/constants/agents.js";
-import { GUI_MAX_PORT } from "../core/constants/gui.js";
 import { LIMITS, SHUTDOWN_TIMEOUT_MS } from "../core/constants/limits.js";
 import { PROVIDER_CHOICES } from "../core/constants/llm.js";
 import { ARGV_OFFSET } from "../core/constants/terminal.js";
@@ -39,9 +38,8 @@ import {
 } from "./other-commands.js";
 import { isRailWanted, showCancelled } from "./rail.js";
 import { createReporter, type ColorMode, type Reporter } from "./reporter.js";
-import { runAutoCommand, type AutoOptions } from "./auto-command.js";
+import { runAutoAnswerCommand, runAutoCommand, type AutoOptions } from "./auto-command.js";
 import { runPlanCommand, type PlanOptions } from "./plan-command.js";
-import { runGuiCommand, type GuiOptions } from "./gui-command.js";
 import { runApproveCommand, runMcpCommand, runSessionLink, type McpOptions } from "./mcp-command.js";
 import { addTasksCommand } from "./tasks-command.js";
 import { migrateProject, migrateUserSettings } from "./legacy-migration.js";
@@ -289,7 +287,7 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
       await runPlanCommand(options, context);
     });
 
-  program
+  const autoCommand = program
     .command("auto")
     .description("Run a whole roadmap with developer, PM and QA agents, with no human, on its own branches")
     .option("-C, --dir <path>", "project folder (default: the current folder)")
@@ -309,6 +307,16 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
     .addHelpText("after", commandHelp("luseen auto", "luseen auto --roadmap 1 --developers 3 --yes"))
     .action(async (options: AutoOptions) => {
       setExit(await runAutoCommand(options, context));
+    });
+  autoCommand
+    .command("answer")
+    .description("Answer the question of a task an automated run is waiting on, with no Claude")
+    .argument("<task-id>", "the task whose question you answer", positiveId)
+    .argument("<answer>", "your answer")
+    .option("-C, --dir <path>", "project folder (default: the current folder)")
+    .addHelpText("after", commandHelp("luseen auto answer", 'luseen auto answer 2 "Use a mock for the payments API"'))
+    .action(async (taskId: number, answer: string, options: { dir?: string }) => {
+      await runAutoAnswerCommand(taskId, answer, options, context);
     });
 
   program
@@ -358,23 +366,6 @@ function buildProgram(context: CommandContext, setExit: (code: number) => void):
     .addHelpText("after", commandHelp("luseen approve", "luseen approve ./my-project"))
     .action(async (given: string | undefined) => {
       await runApproveCommand(given, context);
-    });
-
-  program
-    .command("gui")
-    .description("Open the local GUI: roadmaps, tasks, auto runs and Claude sessions, in your browser")
-    .argument("[path]", "project folder (default: the current folder)")
-    .option("-C, --dir <path>", "project folder (default: the current folder)")
-    .option(
-      "--port <n>",
-      `port to serve on, 0 for any free port (0 to ${GUI_MAX_PORT})`,
-      integerInRange(0, GUI_MAX_PORT),
-    )
-    .option("--no-open", "don't open the browser")
-    .option("--json", "write the link and port as JSON on stdout")
-    .addHelpText("after", commandHelp("luseen gui", "luseen gui ./my-project --port 4417"))
-    .action(async (given: string | undefined, options: GuiOptions) => {
-      await runGuiCommand(given, options, context);
     });
 
   // FR-CLI-031: run by Claude Code's hook, not by people, so it's left out of the help.

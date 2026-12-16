@@ -36,7 +36,7 @@ describe("listing folders that may not exist (C1 review follow-up)", () => {
     expect(listing.kind === "unreadable" ? listing.problem : "").toContain(`${folder} can't be read`);
   });
 
-  it("TC-GUI-014: the workflow store reports an unreadable folder as a problem, which the canvas shows", async () => {
+  it("FR-GUI-120: the workflow store reports an unreadable folder as a problem, which the canvas shows", async () => {
     const root = makeTempFolder();
     lockedFolder(path.join(root, ".luseen/workflow"));
     const { states, problems } = await openWorkflowStore(root).listReadable();
@@ -47,7 +47,7 @@ describe("listing folders that may not exist (C1 review follow-up)", () => {
 });
 
 describe("a run whose sessions folder can't be read", () => {
-  it("TC-GUI-014: the run is listed with no sessions and one problem, instead of hiding the failure", async () => {
+  it("FR-GUI-120: the run is listed with no sessions and one problem, instead of hiding the failure", async () => {
     const root = makeTempFolder();
     const runId = "20261111-110000";
     const state: RunState = {

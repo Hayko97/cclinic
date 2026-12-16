@@ -1,8 +1,8 @@
 # How planning works with `luseen`
 
-How to plan with the PM agent, in a terminal, in the GUI or in Claude Code, to turn an idea into a roadmap of tasks, and how those tasks then flow into development.
+How to plan with the PM agent, in a terminal or in Claude Code, to turn an idea into a roadmap of tasks, and how those tasks then flow into development.
 
-Source of truth: the roadmap-planning spec in [`.luseen/sdd/specs/roadmap-planning/`](.luseen/sdd/specs/roadmap-planning/spec.md), the skill in [`.agents/skills/product-engineer/`](.agents/skills/product-engineer/SKILL.md), and the task-tracking spec in [`.luseen/sdd/specs/task-tracking/`](.luseen/sdd/specs/task-tracking/spec.md). For what happens when you work on a task, see [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md). To plan from a web page (New roadmap, or Plan a task on a roadmap), see [GUI_FLOW.md](GUI_FLOW.md).
+Source of truth: the roadmap-planning spec in [`.luseen/sdd/specs/roadmap-planning/`](.luseen/sdd/specs/roadmap-planning/spec.md), the skill in [`.agents/skills/product-engineer/`](.agents/skills/product-engineer/SKILL.md), and the task-tracking spec in [`.luseen/sdd/specs/task-tracking/`](.luseen/sdd/specs/task-tracking/spec.md). For what happens when you work on a task, see [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md).
 
 ---
 
@@ -27,13 +27,12 @@ The PM never writes code, tests or specs, and never saves anything itself. It pr
 
 ---
 
-## 2. Three places to plan, one conversation
+## 2. Two places to plan, one conversation
 
-| Where       | How to start                                           | Notes                                                   |
-| ----------- | ------------------------------------------------------ | ------------------------------------------------------- |
-| Terminal    | `luseen plan`, or `luseen plan --task` for one task    | `--attach brief.pdf` adds files to your first message   |
-| GUI         | New roadmap on the canvas, or Plan a task on a roadmap | The Plan panel is a chat; drop or paste files           |
-| Claude Code | Ask "plan a roadmap for …"                             | The skill calls `plan_begin` on the `luseen` MCP server |
+| Where       | How to start                                        | Notes                                                   |
+| ----------- | --------------------------------------------------- | ------------------------------------------------------- |
+| Terminal    | `luseen plan`, or `luseen plan --task` for one task | `--attach brief.pdf` adds files to your first message   |
+| Claude Code | Ask "plan a roadmap for …", or `/luseen:plan`       | The skill calls `plan_begin` on the `luseen` MCP server |
 
 A planning session is saved as it goes. Continue it anywhere with the commands luseen shows you:
 
@@ -42,7 +41,7 @@ luseen plan --resume plan-3        # in a terminal (or --resume alone to pick fr
 claude --resume <claude-session-id> # in Claude Code
 ```
 
-The GUI lists every open session and mirrors the conversation live, whoever is driving it. Only one place drives a session at a time.
+`luseen plan --resume` lists every open session, wherever it started. Only one place drives a session at a time. In Claude Code, the process pane (`/process`) shows where planning is, and Claude Code's own history holds the conversation.
 
 ---
 
@@ -76,7 +75,7 @@ Ctrl+C keeps the session and prints how to continue it. A run stops at your Clau
 
 ## 4. In Claude Code
 
-Ask your agent to plan. The `product-engineer` skill calls `plan_begin`, talks it through with you, and calls `plan_propose`. luseen then asks you **approve**, **keep chatting** or **cancel**. If your agent can't show that question, approve it in the GUI's Needs you, or with `luseen approve` in your own terminal.
+Ask your agent to plan. The `product-engineer` skill calls `plan_begin`, talks it through with you, and calls `plan_propose`. luseen then asks you **approve**, **keep chatting** or **cancel**, as a question card in Claude Code. If your agent can't show that question, answer it with `luseen approve` in your own terminal.
 
 Without the `luseen` MCP server in `.mcp.json`, the skill can still talk it through, but tells you to run `luseen plan` to save it.
 
@@ -167,17 +166,17 @@ Once you choose **keep**, the agent doesn't ask about the same tasks again in th
 
 ## 9. Commands you can run yourself
 
-| Command                                 | What it does                                     |
-| --------------------------------------- | ------------------------------------------------ |
-| `luseen plan [--task] [--roadmap <id>]` | Plan with the PM in a terminal chat              |
-| `luseen plan --resume [id]`             | Continue a planning session                      |
-| `luseen approve`                        | Approve a proposal your agent couldn't ask about |
-| `luseen tasks roadmaps`                 | Roadmaps with their status                       |
-| `luseen tasks list`                     | Open and in-progress tasks, in order             |
-| `luseen tasks show <id>`                | Every detail of one task                         |
-| `luseen tasks add --title "..."`        | Add a quick standalone task by hand              |
-| `luseen tasks start <id>` / `done <id>` | Change a task's status                           |
-| `luseen tasks remove <id>`              | Delete a task permanently                        |
+| Command                                 | What it does                         |
+| --------------------------------------- | ------------------------------------ |
+| `luseen plan [--task] [--roadmap <id>]` | Plan with the PM in a terminal chat  |
+| `luseen plan --resume [id]`             | Continue a planning session          |
+| `luseen approve`                        | Answer a waiting proposal or brief   |
+| `luseen tasks roadmaps`                 | Roadmaps with their status           |
+| `luseen tasks list`                     | Open and in-progress tasks, in order |
+| `luseen tasks show <id>`                | Every detail of one task             |
+| `luseen tasks add --title "..."`        | Add a quick standalone task by hand  |
+| `luseen tasks start <id>` / `done <id>` | Change a task's status               |
+| `luseen tasks remove <id>`              | Delete a task permanently            |
 
 Roadmaps and milestones are created only through planning. Add `--json` for machine-readable output, or `-C <folder>` to work on another project.
 
@@ -185,7 +184,7 @@ Roadmaps and milestones are created only through planning. Add `--json` for mach
 
 - Planning never changes code, tests or specs.
 - Nothing is saved until you approve the roadmap.
-- One planning session can move between the terminal, the GUI and Claude Code.
+- One planning session can move between the terminal and Claude Code.
 - Unanswered questions become open questions, never guesses.
 - Each task is one deliverable change, tied to one spec.
 - Work on a task always goes through the spec stage first.

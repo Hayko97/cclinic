@@ -1,11 +1,10 @@
 /**
  * The planning session's ports for a project: its records, what exists, saving, and the PM's Claude session
- * (spec: roadmap-planning). Shared by `luseen plan`, the GUI and `luseen mcp`.
+ * (spec: roadmap-planning). Shared by `luseen plan` and `luseen mcp`.
  */
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { savePlanLimits } from "../adapters/config/limits-store.js";
 import { createExtractor } from "../adapters/extraction/extract.js";
 import { runAgent } from "../adapters/llm/agent-process.js";
 import { projectPaths } from "../adapters/storage/document-store.js";
@@ -159,7 +158,7 @@ function pmCallOptions(settings: PmSettings, call: PmCall) {
 }
 
 /**
- * FR-PLAN-005, FR-PLAN-014: what a session's transcript says about it, the same for the terminal and the GUI: whether
+ * FR-PLAN-005, FR-PLAN-014: what a session's transcript says about it, the same for the terminal and Claude Code: whether
  * the Claude session exists, whether the waiting message has a reply, and whether the transcript has that message.
  */
 export function transcriptChecks(): Pick<TurnPorts, "isStarted" | "isAnswered" | "isWritten"> {
@@ -191,10 +190,6 @@ export function turnPorts(settings: PmSettings, records: PlanStore, context: Com
       try {
         const result = await runAgent({
           ...pmCallOptions(settings, call),
-          // FR-AUTO-041: each plan-limits report is saved for the GUI; failing to save it never stops the PM.
-          onLimits: (limits) => {
-            savePlanLimits(context.environment, limits).catch(() => undefined);
-          },
           onEvent: (event) => {
             toolsProblem ??= planningToolsProblem(event, needed);
             if (toolsProblem !== undefined) {

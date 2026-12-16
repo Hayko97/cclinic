@@ -123,9 +123,9 @@ describe("skills, commands and agents", () => {
     }
   });
 
-  it("TC-PLUG-011: init, plan, status and gui say what each must", () => {
+  it("TC-PLUG-011: init, plan and status say what each must", () => {
     const skills = Object.fromEntries(
-      ["init", "plan", "status", "gui"].map((name) => [name, read(`skills/${name}/SKILL.md`)]),
+      ["init", "plan", "status"].map((name) => [name, read(`skills/${name}/SKILL.md`)]),
     );
     for (const [name, text] of Object.entries(skills)) {
       expect(frontmatter(text)["name"]).toBe(name);
@@ -145,7 +145,6 @@ describe("skills, commands and agents", () => {
     expect(skills["status"]).toContain("`tasks_list`");
     expect(skills["status"]).toContain(`npx -y ${PINNED} tasks list --json`);
     expect(skills["status"]).toContain("/luseen:init");
-    expect(skills["gui"]).toContain(`npx -y ${PINNED} gui --no-open --json`);
   });
 
   it("TC-PLUG-012: the pm agent has the product-engineer instructions and only read and planning tools", () => {
@@ -206,7 +205,6 @@ describe("generation", () => {
       "plugins/luseen-pane/hooks/register.test.tsx",
       "plugins/luseen-pane/hooks/register.tsx",
       "plugins/luseen/.claude-plugin/plugin.json",
-      "plugins/luseen/skills/gui/SKILL.md",
       "plugins/luseen/skills/init/SKILL.md",
       "plugins/luseen/skills/status/SKILL.md",
     ]);

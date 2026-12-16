@@ -1,12 +1,10 @@
-/** The shared file lock: one holder at a time, even when processes start together (FR-CLI-022, FR-AUTO-032, FR-GUI-007). */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+/** The shared file lock: one holder at a time, even when processes start together (FR-CLI-022, FR-AUTO-032). */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { acquireLock } from "../../src/adapters/storage/document-store.js";
 import { takeLock } from "../../src/adapters/storage/file-lock.js";
-import { acquireGuiLock } from "../../src/adapters/storage/gui-store.js";
 import { acquireRunLock } from "../../src/adapters/storage/run-store.js";
-import { GUI_FOLDER, GUI_LOCK_FILE } from "../../src/core/constants/gui.js";
 import { UsageError } from "../../src/core/errors.js";
 import { makeTempFolder } from "../support/helpers.js";
 
@@ -26,13 +24,6 @@ async function race(take: () => Promise<{ release: () => Promise<void> }>): Prom
 }
 
 describe("file locks", () => {
-  it("TC-GUI-110: two GUIs starting at the same moment: exactly one gets the lock", async () => {
-    for (let round = 0; round < ROUNDS; round += 1) {
-      const root = makeTempFolder();
-      expect(await race(() => acquireGuiLock(root))).toBe(1);
-    }
-  });
-
   it("TC-AUTO-038: two runs starting at the same moment: exactly one gets the lock", async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
       const root = makeTempFolder();
@@ -47,8 +38,8 @@ describe("file locks", () => {
     }
   });
 
-  it("TC-GUI-111: a lock is released only by its own holder", async () => {
-    const lockFile = path.join(makeTempFolder(), "gui.lock");
+  it("FR-CLI-022: a lock is released only by its own holder", async () => {
+    const lockFile = path.join(makeTempFolder(), ".lock");
     const first = await takeLock(lockFile, {}, { signal: AbortSignal.timeout(1_000) });
     // Another process took the lock over, for example after this one was thought abandoned.
     const other = JSON.stringify({ pid: process.pid, owner: "someone else" });
@@ -76,30 +67,7 @@ describe("file locks", () => {
     }
   });
 
-  // Through the GUI's own lock.
-  it("TC-GUI-111: a GUI whose lock was taken over neither rewrites nor removes the other's lock", async () => {
-    const root = makeTempFolder();
-    const lockFile = path.join(root, GUI_FOLDER, GUI_LOCK_FILE);
-    const gui = await acquireGuiLock(root);
-    const other = JSON.stringify({ pid: process.pid, owner: "another GUI", port: 9 });
-    writeFileSync(lockFile, other);
-    await gui.setPort(1234);
-    expect(readFileSync(lockFile, "utf8")).toBe(other);
-    await gui.release();
-    expect(readFileSync(lockFile, "utf8")).toBe(other);
-  });
-
-  it("TC-GUI-111: a GUI whose lock was removed doesn't put it back when it records its port", async () => {
-    const root = makeTempFolder();
-    const lockFile = path.join(root, GUI_FOLDER, GUI_LOCK_FILE);
-    const gui = await acquireGuiLock(root);
-    rmSync(lockFile);
-    await gui.setPort(1234);
-    expect(existsSync(lockFile)).toBe(false);
-    await gui.release();
-  });
-
-  it("TC-GUI-112: a lock path that's a folder is waited on without spinning, then refused with the lock's path", async () => {
+  it("FR-CLI-022: a lock path that's a folder is waited on without spinning, then refused with the lock's path", async () => {
     const lockFile = path.join(makeTempFolder(), ".lock");
     mkdirSync(lockFile);
     const waitMs = 400;

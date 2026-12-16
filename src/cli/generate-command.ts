@@ -334,7 +334,7 @@ async function handleEmptyFolder(
     return;
   }
   throw new UsageError(
-    `Nothing to analyse in ${target}. Run \`luseen\` in a terminal or \`luseen gui\` to start a new project with the PM, or write a README.md that describes the project.`,
+    `Nothing to analyse in ${target}. Run \`luseen\` in a terminal, or ask Claude Code, to start a new project with the PM, or write a README.md that describes the project.`,
   );
 }
 

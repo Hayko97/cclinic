@@ -153,7 +153,7 @@ describe("QA #77: workflow_status only describes a new project's setup (FR-ONB-0
       const root = makeTempFolder();
       const { call, planId, session } = await briefApproved(root, false);
       session.patch((value) => ({ ...value, holder: { place, pid: process.pid } }));
-      const expected = place === "terminal" ? "running in a terminal" : "running in the GUI";
+      const expected = place === "terminal" ? "running in a terminal" : "running in an older luseen's GUI";
 
       // Not set up yet: setup "new-project".
       const early = await call("workflow_status");
@@ -257,7 +257,7 @@ describe("QA #77: workflow_status only describes a new project's setup (FR-ONB-0
 describe("QA review round: a setup held elsewhere before .luseen/sdd exists (FR-ONB-019, TC-ONB-039)", () => {
   const holders = [
     { name: "terminal", place: "terminal", live: true, says: "running in a terminal" },
-    { name: "GUI", place: "gui", live: true, says: "running in the GUI" },
+    { name: "GUI", place: "gui", live: true, says: "running in an older luseen's GUI" },
     {
       name: "other Claude Code",
       place: "claude-code",

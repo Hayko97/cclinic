@@ -267,13 +267,9 @@ export const AUTO_LOCK_FILE = ".lock";
 export const RUN_STATE_FILE = "run.json";
 export const RUN_REPORT_FILE = "report.md";
 export const RUN_LOGS_FOLDER = "logs";
-/** FR-GUI-032: the most of a run's report or one log the GUI shows; a longer one shows its newest part. */
-export const RUN_FILE_MAX_CHARS = 500_000;
-/** FR-AUTO-039: one file per agent session, so the GUI can show it. */
+/** FR-AUTO-039: one file per agent session, so the process pane can show it. */
 export const RUN_SESSIONS_FOLDER = "sessions";
 export const RUN_WORKTREES_FOLDER = "worktrees";
-/** FR-GUI-097: the worktree a finished run's code is previewed from, in its run's worktrees folder. */
-export const REVIEW_WORKTREE_NAME = "review";
 export const WIP_COMMIT_MARKER = "WIP";
 
 /** Creating a worktree copies the project, which takes longer than other Git commands. */

@@ -1,6 +1,15 @@
 /** `luseen auto` in-process, on real Git repositories, with a scripted fake `claude`. */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { confirm, select } from "@clack/prompts";
 import { Command } from "commander";
@@ -9,7 +18,7 @@ import { notifyUser } from "../../src/adapters/notify/desktop-notifier.js";
 import { saveRunAnswer, takeEarlierAnswers, takeRunAnswer } from "../../src/adapters/storage/run-store.js";
 import { openTaskStore, tasksDatabaseFile, type TaskStore } from "../../src/adapters/storage/task-store.js";
 import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
-import { runAutoCommand, type AutoOptions } from "../../src/cli/auto-command.js";
+import { runAutoAnswerCommand, runAutoCommand, type AutoOptions } from "../../src/cli/auto-command.js";
 import { runClean } from "../../src/cli/other-commands.js";
 import { addTasksCommand } from "../../src/cli/tasks-command.js";
 import { agentSessionSchema, type RunState } from "../../src/core/automation.js";
@@ -743,6 +752,53 @@ describe("luseen auto on a real repository", () => {
     expect(harness.calls()[0]?.prompt).toContain("Use the test key.");
   });
 
+  it("TC-AUTO-121: luseen auto answer sends the answer to a running run where the PM answered the task", async () => {
+    const root = repository();
+    const write = (runId: string, state: Record<string, unknown>) => {
+      const folder = path.join(root, ".luseen", "auto", runId);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, "run.json"), JSON.stringify({ runId, ...state }));
+      return folder;
+    };
+    // An older ended run asked too; the newest run with the question waiting takes the answer.
+    write("20261101-100000", { finishedAt: "2026-11-01T11:00:00.000Z", tasks: [{ taskId: 2, status: "needs-you" }] });
+    const pm = { question: "Which account?", answer: "Use a mock", afterAttempt: 8, by: "pm" };
+    const live = write("20261102-100000", {
+      finishedAt: null,
+      tasks: [{ taskId: 2, status: "running", answers: [pm] }],
+    });
+    const harness = agentHarness();
+    await runAutoAnswerCommand(2, "Use the staging account", { dir: root }, harness.context);
+    expect(harness.output.out.trim()).toBe("Sent your answer to task #2 (run 20261102-100000).");
+    expect(await takeRunAnswer(live, 2)).toBe("Use the staging account");
+    expect(harness.calls()).toEqual([]);
+  });
+
+  it("TC-AUTO-122 (review run 1): a question a later run has done since waits no more, and nothing is saved", async () => {
+    const root = repository();
+    const write = (runId: string, status: string) => {
+      const folder = path.join(root, ".luseen", "auto", runId);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        path.join(folder, "run.json"),
+        JSON.stringify({ runId, finishedAt: "2026-11-01T11:00:00.000Z", tasks: [{ taskId: 2, status }] }),
+      );
+      return folder;
+    };
+    const asked = write("20261101-100000", "needs-you");
+    write("20261102-100000", "done");
+    const harness = agentHarness();
+    await expect(runAutoAnswerCommand(2, "Use a mock", { dir: root }, harness.context)).rejects.toThrow(
+      "No automated run has a question waiting for task #2.",
+    );
+    expect(existsSync(path.join(asked, "answers"))).toBe(false);
+    // A later run that only skipped the task, still blocked, leaves the question with the run that asked it.
+    write("20261103-100000", "skipped");
+    rmSync(path.join(root, ".luseen", "auto", "20261102-100000"), { recursive: true });
+    await runAutoAnswerCommand(2, "Use a mock", { dir: root }, harness.context);
+    expect(harness.output.out.trim()).toBe("Sent your answer to task #2 (run 20261101-100000).");
+  });
+
   it("QA run 4 (DEF-5): Continue takes a task's newest answer and drops its older ones, so they never answer a later question", async () => {
     const root = repository();
     for (const runId of ["20261101-100000", "20261102-100000"]) {
@@ -920,42 +976,6 @@ describe("luseen auto on a real repository", () => {
     expect(dry).toBeInstanceOf(UsageError);
     expect((dry as Error).message).toBe((real as Error).message);
     expect(existsSync(path.join(root, ".luseen/auto"))).toBe(false);
-  });
-
-  it("TC-AUTO-063: Claude's plan limits are saved in the user config folder, and a malformed report changes nothing", async () => {
-    const limitEvent = {
-      type: "rate_limit_event",
-      rate_limit_info: {
-        status: "allowed",
-        resetsAt: 1794532800,
-        unifiedWindows: {
-          five_hour: { utilization: 0.25, resetsAt: 1794532800, status: "allowed" },
-          seven_day: { utilization: 0.4, resetsAt: 1794927600, status: "allowed" },
-        },
-      },
-    };
-    const root = repository();
-    roadmap(root, planned("a"));
-    const harness = agentHarness({ rules: happyRules([1]).map((rule) => ({ ...rule, events: [limitEvent] })) });
-    expect(await auto(root, harness)).toBe(0);
-    const file = path.join(harness.environment["XDG_CONFIG_HOME"] ?? "", "luseen", "limits.json");
-    const saved = readFileSync(file, "utf8");
-    expect(JSON.parse(saved)).toMatchObject({
-      status: "allowed",
-      session: { used: 0.25, resetsAt: new Date(1794532800 * 1000).toISOString() },
-      week: { used: 0.4, resetsAt: new Date(1794927600 * 1000).toISOString() },
-    });
-    expect(saved).not.toContain("Task #1");
-
-    const again = repository();
-    roadmap(again, planned("a"));
-    const malformed = { type: "rate_limit_event", rate_limit_info: { status: 7 } };
-    const second = agentHarness({
-      rules: happyRules([1]).map((rule) => ({ ...rule, events: [malformed] })),
-      env: { XDG_CONFIG_HOME: harness.environment["XDG_CONFIG_HOME"] ?? "" },
-    });
-    expect(await auto(again, second)).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(saved);
   });
 
   it("TC-AUTO-030: a plan usage limit ends the run limit-reached, with the reset time in the report, exit 1", async () => {

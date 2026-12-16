@@ -144,6 +144,5 @@ Signals come from FR-TOOL-003. Source "ECC" means ported from everything-claude-
 - Asking for, storing or writing API keys. Servers that need them are only suggested.
 - Fixing or disabling everything-claude-code's own hooks. The user is warned (FR-TOOL-022).
 - Toolkit commands and rules for agents other than Claude Code. Skills still go to `.agents/skills` too.
-- A GUI checklist for the toolkit in the setup form. Recorded as an open question.
 - Uninstalling the toolkit with a command. Users remove entries from the files themselves.
 - Choosing toolkit items with Claude. The catalogue and detection are fixed rules.

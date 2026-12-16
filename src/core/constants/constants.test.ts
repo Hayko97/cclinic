@@ -116,7 +116,6 @@ describe("the Luseen names", () => {
     const paths = await import("./paths.js");
     const workflow = await import("./workflow.js");
     const agents = await import("./agents.js");
-    const gui = await import("./gui.js");
     const { renderClaudeBlock, renderSkill, AGENT_SKILLS } = await import("../agent-skills.js");
     expect(paths.TOOL_FOLDER_NAME).toBe(".luseen");
     expect(paths.LUSEEN_IGNORE_FILE).toBe(".luseenignore");
@@ -135,7 +134,5 @@ describe("the Luseen names", () => {
     expect(renderSkill(skill, ".luseen/sdd", () => "h")).toContain("  generated-by: luseen\n");
     expect(agents.AUTO_BRANCH_PREFIX).toBe("luseen/auto");
     expect(agents.AUTO_COMMIT_IDENTITY).toEqual({ name: "luseen", email: "luseen@localhost" });
-    expect(gui.GUI_TOKEN_HEADER).toBe("x-luseen-token");
-    expect(gui.GUI_COOKIE_PREFIX).toBe("luseen_token_");
   });
 });

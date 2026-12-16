@@ -1,4 +1,4 @@
-/** A new project's ports for a folder (spec: roadmap-planning FR-PLAN-047 to FR-PLAN-057), shared by the terminal and the GUI. */
+/** A new project's ports for a folder (spec: roadmap-planning FR-PLAN-047 to FR-PLAN-057), used by the terminal. */
 import { existsSync, readdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
@@ -47,20 +47,7 @@ export async function openNewProjectSession(records: Pick<PlanRecords, "list">):
   return sessions.find((session) => session.status === "open" && session.target.kind === "new-project");
 }
 
-/**
- * FR-GUI-090: once a new project's setup is done, its first task, until work on its roadmap has started.
- */
-export async function newProjectTask(target: string, records: PlanRecords): Promise<number | null> {
-  const { sessions } = await records.list();
-  const isSetUp = sessions.some(
-    (session) => session.target.kind === "new-project" && session.project?.phase === "done",
-  );
-  if (!isSetUp) return null;
-  const tasks = newestRoadmapTasks(target);
-  return tasks.every((task) => task.status === "open") ? (tasks[0]?.id ?? null) : null;
-}
-
-/** How the specs and the design step run: as a child process in the terminal, or as a job in the GUI. */
+/** How the specs and the design step run: as a child process of the terminal. */
 export interface ProjectSteps {
   writeSpecs(): Promise<void>;
   writeDesign(): Promise<void>;

@@ -2,7 +2,7 @@
 
 A step-by-step guide to set up luseen on a **new project** or an **existing project**, and then use it every day. It ends with what luseen does inside, for when you want the details.
 
-Source of truth: the specs in [`.luseen/sdd/specs/`](.luseen/sdd/specs/) and the code in [`src/cli/`](src/cli/). Related guides: [GUI_FLOW.md](GUI_FLOW.md), [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md), [PLANNING_FLOW.md](PLANNING_FLOW.md) and [AUTO_FLOW.md](AUTO_FLOW.md).
+Source of truth: the specs in [`.luseen/sdd/specs/`](.luseen/sdd/specs/) and the code in [`src/cli/`](src/cli/). Related guides: [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md), [PLANNING_FLOW.md](PLANNING_FLOW.md) and [AUTO_FLOW.md](AUTO_FLOW.md).
 
 ## The quickest start: `npx luseen install`
 
@@ -18,7 +18,7 @@ It checks your machine, asks your default model, adds luseen's MCP server to Cla
 - **An empty folder:** luseen's PM interviews you, writes the brief, the specs, the first roadmap and the design system, then offers the first task.
 - **A project already set up:** Claude follows the project's own `AGENTS.md`.
 
-`luseen doctor` shows whether the install is in place, and `luseen uninstall` removes it; projects keep their own setup. The paths below set up one project at a time, from the terminal, the GUI or the plugin.
+`luseen doctor` shows whether the install is in place, and `luseen uninstall` removes it; projects keep their own setup. The paths below set up one project at a time, from the terminal or the plugin.
 
 **Contents**
 
@@ -45,17 +45,17 @@ flowchart TD
     A --> P{Do you prefer working<br/>only inside Claude Code?}
     B --> P
     P -- yes --> C[Path C: the plugin<br/>/luseen:init]
-    P -- "no, terminal or GUI" --> D[Use the luseen CLI]
+    P -- "no, terminal too" --> D[Use the luseen CLI]
 ```
 
-| Your situation                                 | Path | First real command                              |
-| ---------------------------------------------- | ---- | ----------------------------------------------- |
-| Empty folder, an idea, nothing written yet     | A    | `luseen` or `luseen gui`: the PM interviews you |
-| A scaffold (`npm create vite`, `rails new`, …) | A    | write `README.md`, then `luseen`                |
-| A working codebase, small or large             | B    | `luseen --dry-run`, then `luseen`               |
-| You only use Claude Code and want no CLI       | C    | `/plugin install …`, `/luseen:init`             |
+| Your situation                                 | Path | First real command                  |
+| ---------------------------------------------- | ---- | ----------------------------------- |
+| Empty folder, an idea, nothing written yet     | A    | `luseen`: the PM interviews you     |
+| A scaffold (`npm create vite`, `rails new`, …) | A    | write `README.md`, then `luseen`    |
+| A working codebase, small or large             | B    | `luseen --dry-run`, then `luseen`   |
+| You only use Claude Code and want no CLI       | C    | `/plugin install …`, `/luseen:init` |
 
-> **An empty folder starts with the PM.** luseen writes specs from what it reads, and an empty folder has nothing to read. So in an empty folder, `luseen` in a terminal, `luseen plan` and the GUI's **Start a new project** start a new-project session instead: the PM interviews you and reads the files you attach, writes the brief as `README.md`. Approving the brief is the only click: luseen then writes the specs, sets up your coding agents, saves the first roadmap the PM proposes, and makes the design system for a project with screens. In a script (`--yes`, `--json` or no terminal), `luseen` stops with exit code 2 and says so. You can still write the brief yourself first, as below.
+> **An empty folder starts with the PM.** luseen writes specs from what it reads, and an empty folder has nothing to read. So in an empty folder, `luseen` in a terminal, `luseen plan`, and a prompt in Claude Code start a new-project session instead: the PM interviews you and reads the files you attach, writes the brief as `README.md`. Approving the brief is the only approval asked (if Claude Code can't ask it with a card, answer it with `luseen approve`): luseen then writes the specs, sets up your coding agents, saves the first roadmap the PM proposes, and makes the design system for a project with screens. In a script (`--yes`, `--json` or no terminal), `luseen` stops with exit code 2 and says so. You can still write the brief yourself first, as below.
 
 ---
 
@@ -310,7 +310,7 @@ If you work only inside Claude Code, install the plugin instead of the skill fol
 
 On Claude Code 2.1.275 or later, `/plugin install luseen --marketplace Hayko97/cclinic` does the first two in one step.
 
-`/luseen:init` asks before it adds luseen's MCP server to `.mcp.json` and the session hook to `.claude/settings.json`, then generates the specs and the `AGENTS.md` and `CLAUDE.md` sections. Approve the project's `luseen` server when Claude Code asks, or in `/mcp`. The skills come from the plugin as `/luseen:create-spec`, `/luseen:plan`, `/luseen:status`, `/luseen:gui` and more, so your project gets no skill folders.
+`/luseen:init` asks before it adds luseen's MCP server to `.mcp.json` and the session hook to `.claude/settings.json`, then generates the specs and the `AGENTS.md` and `CLAUDE.md` sections. Approve the project's `luseen` server when Claude Code asks, or in `/mcp`. The skills come from the plugin as `/luseen:create-spec`, `/luseen:plan`, `/luseen:status` and more, so your project gets no skill folders.
 
 From a terminal, the same setup is:
 
@@ -334,19 +334,16 @@ flowchart LR
     TASKS --> AUTO[luseen auto<br/>agents build it]
     AGENT --> FLOW[Spec → Build → QA →<br/>Review → Preview → Commit]
     AUTO --> REPORT[Branch + report<br/>you merge it]
-    GUI[luseen gui<br/>watch everything] -.-> TASKS
-    GUI -.-> FLOW
-    GUI -.-> AUTO
+    PANE[Process pane<br/>/process or luseen process<br/>watch everything] -.-> TASKS
+    PANE -.-> FLOW
+    PANE -.-> AUTO
 ```
 
-### 6.1 Open the GUI
+### 6.1 Watch the process
 
-```bash
-luseen gui                      # opens http://127.0.0.1:4417/... in your browser
-luseen gui --port 5000 --no-open
-```
+In Claude Code, install the process pane once (`/plugin install luseen-pane@luseen`). It opens beside the chat in a set-up project, or with `/process`, and shows the current change step by step, your roadmaps, AI runs and a timeline. It only reads: you answer questions in the chat.
 
-Keep the terminal open, and press Ctrl+C to stop. In the GUI you can do the setup, see the roadmap canvas, plan, run roadmaps with AI, and answer agents' questions. Every screen is in [GUI_FLOW.md](GUI_FLOW.md).
+In a terminal, `luseen process` prints the same.
 
 ### 6.2 Make a change with your coding agent
 
@@ -390,7 +387,7 @@ At the spec gate, reply with one word:
 - **`refine`** (with what to change): the agent edits the spec and asks again.
 - **`review-doc`**: the agent writes a visual doc in `.luseen/reviews/<spec>/review.md` of how it will work and look, for you to read first.
 
-Your agent is waiting on a question and you'd rather answer elsewhere? Use `luseen approve` in a terminal, or the GUI's task panel. Full details: [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md).
+Your agent is waiting on a question and you'd rather answer elsewhere? Use `luseen approve` in a terminal. Full details: [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md).
 
 ### 6.3 Plan work with the PM
 
@@ -455,7 +452,7 @@ flowchart LR
     MAIN[Your branch] -. never touched .- RUN
 ```
 
-Developer, PM and QA agents build each task on its own branch, and merge it into the run branch. Your branch is never touched, and nothing is pushed. If your Claude plan limit is reached, the run stops cleanly; continue it later from the GUI. More in [AUTO_FLOW.md](AUTO_FLOW.md).
+Developer, PM and QA agents build each task on its own branch, and merge it into the run branch. Your branch is never touched, and nothing is pushed. If your Claude plan limit is reached, the run stops cleanly; continue it later by running `luseen auto --roadmap 2` again. A task blocked with a question for you is listed in the run's report, with the `luseen auto answer <task-id> "<answer>"` command that answers it. Merge the run branch the report names with Git, or ask Claude Code to. More in [AUTO_FLOW.md](AUTO_FLOW.md).
 
 ---
 
@@ -475,21 +472,21 @@ Developer, PM and QA agents build each task on its own branch, and merge it into
 
 ## 8. Troubleshooting
 
-| Problem                                          | Fix                                                                                                                                                                              |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `luseen: command not found`                      | Add npm's global `bin` folder to your `PATH` (see `npm prefix -g`), or use `npx luseen`                                                                                          |
-| `EACCES: permission denied` on install           | Don't use `sudo`. Install Node.js with a version manager such as nvm                                                                                                             |
-| "Nothing to analyse in …" (exit 2)               | The folder is empty and `luseen` ran in a script. Run `luseen` in a terminal or `luseen gui` to start a new project with the PM, or write a brief ([A2](#step-a2-write-a-brief)) |
-| "No files to analyse remain…" (exit 2)           | Everything was excluded in a project that's set up. Check `luseen --dry-run --json`                                                                                              |
-| "`.luseen/sdd` doesn't exist" from `luseen plan` | Run `luseen` in the project first                                                                                                                                                |
-| Exit 3, no Claude provider                       | `claude auth login`, or set `ANTHROPIC_API_KEY`. Then `luseen doctor`                                                                                                            |
-| Exit 4, usage limit or budget hit                | Wait for the limit to reset, or raise `--max-budget-usd`, then run the same command again                                                                                        |
-| Exit 5, specs failed validation                  | The draft is saved in `.luseen/failed/`. Run again; add `--debug-file debug.log` to see why                                                                                      |
-| Too many files or tokens (exit 2)                | Use `--exclude`, or raise `--max-files` / `--max-input-tokens` on purpose                                                                                                        |
-| It refuses your home folder or `/`               | `cd` into the project folder. Use `--allow-broad-target` only if you mean it                                                                                                     |
-| No terminal (CI) and no `--yes` (exit 2)         | Add `--yes` to confirm without a prompt                                                                                                                                          |
-| The agent doesn't follow the steps               | Check `AGENTS.md` has the luseen section and `CLAUDE.md` imports it; run `luseen skills`                                                                                         |
-| Anything else                                    | `luseen doctor`, or `luseen guide` for the offline walkthrough                                                                                                                   |
+| Problem                                          | Fix                                                                                                                                                              |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `luseen: command not found`                      | Add npm's global `bin` folder to your `PATH` (see `npm prefix -g`), or use `npx luseen`                                                                          |
+| `EACCES: permission denied` on install           | Don't use `sudo`. Install Node.js with a version manager such as nvm                                                                                             |
+| "Nothing to analyse in …" (exit 2)               | The folder is empty and `luseen` ran in a script. Run `luseen` in a terminal to start a new project with the PM, or write a brief ([A2](#step-a2-write-a-brief)) |
+| "No files to analyse remain…" (exit 2)           | Everything was excluded in a project that's set up. Check `luseen --dry-run --json`                                                                              |
+| "`.luseen/sdd` doesn't exist" from `luseen plan` | Run `luseen` in the project first                                                                                                                                |
+| Exit 3, no Claude provider                       | `claude auth login`, or set `ANTHROPIC_API_KEY`. Then `luseen doctor`                                                                                            |
+| Exit 4, usage limit or budget hit                | Wait for the limit to reset, or raise `--max-budget-usd`, then run the same command again                                                                        |
+| Exit 5, specs failed validation                  | The draft is saved in `.luseen/failed/`. Run again; add `--debug-file debug.log` to see why                                                                      |
+| Too many files or tokens (exit 2)                | Use `--exclude`, or raise `--max-files` / `--max-input-tokens` on purpose                                                                                        |
+| It refuses your home folder or `/`               | `cd` into the project folder. Use `--allow-broad-target` only if you mean it                                                                                     |
+| No terminal (CI) and no `--yes` (exit 2)         | Add `--yes` to confirm without a prompt                                                                                                                          |
+| The agent doesn't follow the steps               | Check `AGENTS.md` has the luseen section and `CLAUDE.md` imports it; run `luseen skills`                                                                         |
+| Anything else                                    | `luseen doctor`, or `luseen guide` for the offline walkthrough                                                                                                   |
 
 ---
 
@@ -601,7 +598,7 @@ flowchart TD
     SDD --> SPECS[specs/name/<br/>spec.md · validation.md · verification.md]
     CC --> Env[environment/environment.json]
     CC --> Des[design/<br/>design system, tokens, style guide]
-    CC --> Later[tasks.db · workflow/ · auto/ · gui/ · reviews/<br/>made later by tasks, plan,<br/>mcp, auto, gui and review-doc]
+    CC --> Later[tasks.db · workflow/ · auto/ · reviews/<br/>made later by tasks, plan,<br/>mcp, auto and review-doc]
     CC --> Cache[cache/ · failed/ · .lock<br/>temporary]
 ```
 
@@ -611,7 +608,7 @@ flowchart TD
 | `.agents/`, `.claude/skills/`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json` | `.luseen/reviews/` (unless you want to share them)   |
 | `AGENTS.md`, `CLAUDE.md`                                                               |                                                      |
 
-`luseen clean` deletes only `cache/` and `failed/`. It never touches `sdd/`, `tasks.db`, `workflow/`, `auto/` or `gui/`.
+`luseen clean` deletes only `cache/` and `failed/`. It never touches `sdd/`, `tasks.db`, `workflow/` or `auto/`.
 
 ---
 
@@ -631,13 +628,13 @@ flowchart TD
 | `luseen plan`        | Plan a roadmap or one task with the PM agent. Saves only on approve | yes         |
 | `luseen tasks`       | See roadmaps and track tasks                                        | no          |
 | `luseen auto`        | Run a whole roadmap with agents, on its own branches                | yes         |
-| `luseen approve`     | Answer a question your agent is waiting on, in your terminal        | no          |
+| `luseen approve`     | Answer a question or brief your agent is waiting on, in a terminal  | no          |
 | `luseen mcp`         | The MCP server your coding agent starts, to enforce the stages      | depends     |
-| `luseen gui`         | Open the local web GUI for this project                             | no\*        |
+| `luseen process`     | Show the current change, roadmaps, runs and a timeline              | no          |
 | `luseen clean`       | Delete the cache and failed drafts                                  | no          |
 | `luseen guide`       | Offline walkthrough in the terminal                                 | no          |
 
-\* Only the actions you start in it, such as Plan or Run with AI. Run `luseen help <command>` for a command's options.
+Run `luseen help <command>` for a command's options.
 
 ### Exit codes
 

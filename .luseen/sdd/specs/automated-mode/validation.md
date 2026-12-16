@@ -1,6 +1,6 @@
 # automated-mode: validation
 
-Acceptance criteria from the user's point of view.
+Acceptance criteria from the user's point of view. VAL-AUTO-016 was retired with the GUI on 2026-12-14.
 
 | ID | Covers | User need | Accepted when |
 |---|---|---|---|
@@ -20,7 +20,6 @@ Acceptance criteria from the user's point of view.
 | VAL-AUTO-013 | FR-AUTO-035, FR-AUTO-036, FR-AUTO-037, FR-AUTO-038 | Each task in an auto run follows the same checked steps as my own work | Every task goes through spec approval, QA, code review and implementation review run by its own server, only a finished change is committed, a task that stops early is blocked with the reason |
 | VAL-AUTO-014 | FR-AUTO-016, FR-AUTO-039 | I can see later what each agent in a run did | Each agent of a run, for each task and role, has a saved Claude Code session I can find from the task |
 | VAL-AUTO-015 | FR-AUTO-040 | I can see what a run would do before anything starts | A dry run shows the plan, or the reason it can't run, and leaves my project exactly as it was |
-| VAL-AUTO-016 | FR-AUTO-041 | I can see how much of my Claude plan my agents have used | After luseen's agents run, my session and weekly use and when they reset are saved for the GUI, with nothing else about me |
 | VAL-AUTO-018 | FR-AUTO-043, FR-AUTO-044, FR-AUTO-045 | Git never stops me running a roadmap, and nothing private ends up in it | In a new project with no commit, uncommitted changes or uncommitted luseen files, I'm offered to commit the project and the run goes on after I agree; secrets such as `.env`, my task database and review docs are kept out of Git, and I'm told which files were kept out |
 | VAL-AUTO-019 | FR-AUTO-008, FR-AUTO-023, FR-AUTO-047, FR-AUTO-048 | A run works out why a task failed and fixes that, instead of giving up or repeating itself | A tool problem never counts as a failed test; after a failed attempt I can read the cause and the evidence from the logs, and the next attempt acts on it; tasks that depend on it wait instead of being skipped |
 | VAL-AUTO-020 | FR-AUTO-049, FR-AUTO-050 | I'm asked only for what agents can't do themselves | A task stops only to ask me something concrete, such as a key or a decision, with why; everything else in the roadmap goes on, and my answer lets the task continue |
@@ -28,5 +27,6 @@ Acceptance criteria from the user's point of view.
 | VAL-AUTO-022 | FR-AUTO-017, FR-AUTO-053, FR-AUTO-054, FR-AUTO-055 | Auto mode keeps building on what earlier runs made, and never asks me to fix luseen | A new run starts with the work of my earlier runs even if I didn't merge them, conflicts between them are resolved by agents, and no task waits for me to change Git or permissions |
 | VAL-AUTO-023 | FR-AUTO-047, FR-AUTO-050, FR-AUTO-051, FR-AUTO-056 | Auto mode works and finishes, and asks me only when a task has really failed many times | A task keeps being attempted with each diagnosis's fix, and asks me only after the attempt limit I chose, 8 by default |
 | VAL-AUTO-024 | FR-AUTO-057, FR-AUTO-058 | A run never stalls behind leftovers of earlier runs | A task left in progress by an earlier run is run again instead of blocking the roadmap, and a new run doesn't redo the merging earlier runs already did |
-| VAL-AUTO-025 | FR-AUTO-059, FR-AUTO-060, FR-AUTO-061 | Auto mode works on my roadmap like a team until it's done or I stop it | The PM decides what a task would ask me, the run picks up new and unblocked tasks by itself, waits through usage limits, and ends only when every task is done or I press Stop |
+| VAL-AUTO-025 | FR-AUTO-059, FR-AUTO-060, FR-AUTO-061 | Auto mode works on my roadmap like a team until it's done or I stop it | The PM decides what a task would ask me, the run picks up new and unblocked tasks by itself, waits through usage limits, and ends only when every task is done or I stop it with Ctrl+C |
 | VAL-AUTO-026 | FR-AUTO-062, FR-AUTO-063 | Automated runs respect where I turned the workflow off | A run won't start while the project's workflow is off, and a task I turned off is built and merged without spec, QA or review steps, and marked so in the plan and the report |
+| VAL-AUTO-027 | FR-AUTO-064 | I can answer a task that waits for me from my terminal | `luseen auto answer` with the task's ID and my answer saves it for the run that asked and says which run got it, and the task goes on with it, in that run while it's going or in my next run; a task with no question waiting, or an empty or too long answer, is refused and nothing is saved |

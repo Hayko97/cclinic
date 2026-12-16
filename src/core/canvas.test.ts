@@ -1,18 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSession, RunState } from "./automation.js";
-import {
-  buildCanvas,
-  cardOrder,
-  frameWidths,
-  nextStep,
-  parseTranscriptLine,
-  resolveLayout,
-  reviewCandidates,
-  tidyFrame,
-  type CanvasSources,
-  type RunReviewSource,
-} from "./canvas.js";
-import { LAYOUT } from "./constants/gui.js";
+import { buildCanvas, parseTranscriptLine, type CanvasSources } from "./canvas.js";
 import type { Roadmap, Task } from "./tasks.js";
 import { beginChange, linkSession, stateKey, type WorkflowState } from "./workflow.js";
 
@@ -129,62 +117,8 @@ const sources = (change: Partial<CanvasSources>): CanvasSources => ({
   ...change,
 });
 
-describe("next step and card order", () => {
-  const withRoadmap = (tasks: Task[]) =>
-    buildCanvas(sources({ overview: { roadmaps: [roadmap(1, [{ id: 1, tasks }])], unassigned: [] } }), NOW);
-
-  it("TC-GUI-073: suggests Generate, Plan a roadmap, Run with AI, then Open its roadmap, in that order", () => {
-    expect(nextStep(buildCanvas(sources({}), NOW), false)).toEqual({ kind: "generate" });
-    expect(nextStep(buildCanvas(sources({}), NOW), true)).toEqual({ kind: "plan" });
-    expect(nextStep(withRoadmap([task(1, 1), task(2, 1, { status: "done" })]), true)).toEqual({
-      kind: "run",
-      roadmapId: 1,
-    });
-    const running = buildCanvas(
-      sources({
-        overview: { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(1, 1)] }])], unassigned: [] },
-        runs: [run(1, [1], [])],
-      }),
-      NOW,
-    );
-    expect(nextStep(running, true)).toEqual({ kind: "open-run", roadmapId: 1, runId: "20261111-110000" });
-  });
-
-  it("TC-GUI-090: an empty folder suggests a new project, and a finished setup its first task", () => {
-    expect(nextStep(buildCanvas(sources({}), NOW), false, { isEmpty: true, firstTaskId: null })).toEqual({
-      kind: "new-project",
-    });
-    expect(nextStep(withRoadmap([task(1, 1)]), true, { isEmpty: false, firstTaskId: 1 })).toEqual({
-      kind: "first-task",
-      taskId: 1,
-    });
-  });
-
-  it("TC-GUI-073: suggests nothing once every roadmap is done and no run is going", () => {
-    expect(nextStep(withRoadmap([task(1, 1, { status: "done" })]), true)).toBeNull();
-  });
-
-  it("TC-GUI-106: cards are ordered frame by frame, column by column, each task after the ones it depends on", () => {
-    const view = buildCanvas(
-      sources({
-        overview: {
-          roadmaps: [
-            roadmap(1, [
-              { id: 1, tasks: [task(3, 1, { dependsOn: [2] }), task(2, 1)] },
-              { id: 2, tasks: [task(4, 2)] },
-            ]),
-          ],
-          unassigned: [task(5, null)],
-        },
-      }),
-      NOW,
-    );
-    expect(cardOrder(view)).toEqual(["task-2", "task-3", "task-4", "task-5"]);
-  });
-});
-
 describe("canvas model", () => {
-  it("TC-GUI-102: a roadmap in a live run and a task worked on by hand each show their own mode", () => {
+  it("FR-GUI-120: a roadmap in a live run and a task worked on by hand each show their own mode", () => {
     const view = buildCanvas(
       sources({
         overview: {
@@ -202,7 +136,6 @@ describe("canvas model", () => {
     expect(view.roadmaps[0]).toMatchObject({
       mode: "ai",
       runId: "20261111-110000",
-      continueWith: null,
       done: 0,
       total: 2,
     });
@@ -213,7 +146,7 @@ describe("canvas model", () => {
     expect(byId.get(12)).toMatchObject({ mode: "manual", step: "implement" });
   });
 
-  it("TC-GUI-102: a task in a live run shows the step of its live agent, listed first, not one that has ended", () => {
+  it("FR-GUI-120: a task in a live run shows the step of its live agent, listed first, not one that has ended", () => {
     const view = buildCanvas(
       sources({
         overview: {
@@ -228,7 +161,7 @@ describe("canvas model", () => {
     expect(view.tasks[0]?.sessions.map((session) => session.step)).toEqual(["qa-1", "implement-1"]);
   });
 
-  it("TC-GUI-103: agents working now and before, from run sessions and interactive sessions", () => {
+  it("FR-GUI-120: agents working now and before, from run sessions and interactive sessions", () => {
     let state = change(6);
     state = linkSession(state, { sessionId: "recent", transcriptPath: "/t/recent.jsonl" }, minutesAgo(2));
     state = linkSession(state, { sessionId: "older", transcriptPath: "/t/older.jsonl" }, minutesAgo(9));
@@ -251,7 +184,7 @@ describe("canvas model", () => {
     ]);
   });
 
-  it("TC-GUI-054: a task's sessions are listed newest first, with source, start, last activity and live status", () => {
+  it("FR-GUI-120: a task's sessions are listed newest first, with source, start, last activity and live status", () => {
     const state = linkSession(change(2), { sessionId: "mine", transcriptPath: "/t/mine.jsonl" }, minutesAgo(1));
     const view = buildCanvas(
       sources({
@@ -269,7 +202,7 @@ describe("canvas model", () => {
     expect(view.tasks[0]?.sessions[1]).toMatchObject({ startedAt: minutesAgo(29), lastActivityAt: minutesAgo(25) });
   });
 
-  it("TC-GUI-051: a task's change shows on its card, and a change keyed by branch gets its own card", () => {
+  it("FR-GUI-120: a task's change shows on its card, and a change keyed by branch gets its own card", () => {
     const pending = {
       ...change(2),
       pending: {
@@ -310,7 +243,7 @@ describe("canvas model", () => {
 });
 
 describe("transcript lines", () => {
-  it("TC-GUI-058: messages and tool calls come back; invalid and unknown lines are skipped and counted", () => {
+  it("FR-GUI-120: messages and tool calls come back; invalid and unknown lines are skipped and counted", () => {
     const lines = [
       JSON.stringify({ type: "mode", mode: "default" }),
       JSON.stringify({ type: "user", timestamp: "t1", message: { role: "user", content: "Run the tests" } }),
@@ -344,81 +277,8 @@ describe("transcript lines", () => {
   });
 });
 
-describe("layout", () => {
-  const view = buildCanvas(
-    sources({
-      overview: {
-        roadmaps: [
-          roadmap(1, [
-            { id: 1, tasks: [task(3, 1, { dependsOn: [2] }), task(2, 1)] },
-            { id: 2, tasks: [task(4, 2)] },
-          ]),
-          roadmap(2, [{ id: 3, tasks: [task(6, 3, { dependsOn: [5] }), task(5, 3)] }]),
-        ],
-        unassigned: [task(9, null)],
-      },
-    }),
-    NOW,
-  );
-
-  it("TC-GUI-100: frames don't overlap, cards sit in their milestone's column, and a task is below the ones it depends on", () => {
-    const layout = resolveLayout(view, undefined);
-    const first = layout.frames["roadmap-1"];
-    const second = layout.frames["roadmap-2"];
-    expect(first?.x).toBe(0);
-    expect(second?.x).toBeGreaterThan((first?.x ?? 0) + 2 * LAYOUT.cardWidth);
-    expect(layout.cards["task-2"]?.x).toBe(layout.cards["task-3"]?.x);
-    expect(layout.cards["task-4"]?.x).toBeGreaterThan(layout.cards["task-2"]?.x ?? 0);
-    expect(layout.cards["task-3"]?.y).toBeGreaterThan(layout.cards["task-2"]?.y ?? 0);
-    expect(layout.cards["task-6"]?.y).toBeGreaterThan(layout.cards["task-5"]?.y ?? 0);
-    expect(layout.frames["unassigned"]).toBeDefined();
-  });
-
-  it("TC-GUI-100: a frame placed automatically never lands on a frame placed by hand", () => {
-    const layout = resolveLayout(view, { version: 1, frames: { "roadmap-1": { x: 300, y: 0 } }, cards: {} });
-    const width = (key: string) =>
-      (key === "roadmap-1" ? 2 : 1) * (LAYOUT.cardWidth + LAYOUT.columnGap) + 2 * LAYOUT.framePadding;
-    const spans = Object.entries(layout.frames).map(([key, point]) => [point.x, point.x + width(key)] as const);
-    for (const [index, [start, end]] of spans.entries())
-      for (const [otherStart, otherEnd] of spans.slice(index + 1))
-        expect(end <= otherStart || otherEnd <= start).toBe(true);
-  });
-
-  it("TC-GUI-100: each frame's width is its columns' width, the same the layout spaces frames by", () => {
-    const widths = frameWidths(view);
-    expect(widths["roadmap-1"]).toBe(2 * LAYOUT.framePadding + 2 * (LAYOUT.cardWidth + LAYOUT.columnGap));
-    expect(widths["unassigned"]).toBe(2 * LAYOUT.framePadding + LAYOUT.cardWidth + LAYOUT.columnGap);
-    const layout = resolveLayout(view, undefined);
-    expect(layout.frames["roadmap-2"]?.x).toBe((widths["roadmap-1"] ?? 0) + LAYOUT.frameGap);
-  });
-
-  it("TC-GUI-031: a saved position wins, a new task gets an automatic one, and a removed task's saved one is dropped", () => {
-    const saved = {
-      version: 1 as const,
-      frames: { "roadmap-1": { x: 500, y: 40 }, "roadmap-99": { x: 1, y: 1 } },
-      cards: { "task-2": { x: 7, y: 8 }, "task-99": { x: 1, y: 1 } },
-    };
-    const layout = resolveLayout(view, saved);
-    expect(layout.frames["roadmap-1"]).toEqual({ x: 500, y: 40 });
-    expect(layout.cards["task-2"]).toEqual({ x: 7, y: 8 });
-    expect(layout.cards["task-4"]).toBeDefined();
-    expect(layout.frames["roadmap-99"]).toBeUndefined();
-    expect(layout.cards["task-99"]).toBeUndefined();
-  });
-
-  it("TC-GUI-101: Tidy up forgets one frame's saved positions and keeps the others'", () => {
-    const saved = {
-      version: 1 as const,
-      frames: { "roadmap-1": { x: 500, y: 40 }, "roadmap-2": { x: 900, y: 0 } },
-      cards: { "task-2": { x: 7, y: 8 }, "task-5": { x: 9, y: 9 } },
-    };
-    const tidied = tidyFrame(view, saved, "roadmap-1");
-    expect(tidied.frames).toEqual({ "roadmap-2": { x: 900, y: 0 } });
-    expect(tidied.cards).toEqual({ "task-5": { x: 9, y: 9 } });
-    expect(tidyFrame(view, saved, "roadmap-42")).toBe(saved);
-  });
-
-  it("TC-GUI-147, TC-GUI-148: a task shows its attempts, diagnoses and question from its run, redacted", () => {
+describe("a task's runs", () => {
+  it("FR-GUI-120: a task shows its attempts, diagnoses and question from its run, redacted", () => {
     const live = run(1, [1, 2, 3], []);
     const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
     const [first, second, third] = live.state.tasks;
@@ -482,30 +342,10 @@ describe("layout", () => {
     expect(byId.get(2)?.run?.attempts[0]?.diagnosis?.evidence).not.toContain(key);
     expect(byId.get(3)).toMatchObject({ role: "devops", addedForTask: 2, run: { status: "waiting", waitingFor: 1 } });
   });
-
-  it("FR-GUI-084, FR-GUI-092: a run that ended needing the user offers Continue", () => {
-    const ended = run(1, [1], [], false);
-    const [first] = ended.state.tasks;
-    if (first === undefined) throw new Error("No task");
-    const state: RunState = {
-      ...ended.state,
-      finishedAt: minutesAgo(1),
-      outcome: "needs-you",
-      tasks: [{ ...first, status: "needs-you", question: "Which Stripe key?" }],
-    };
-    const view = buildCanvas(
-      sources({
-        overview: { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(1, 1, { status: "blocked" })] }])], unassigned: [] },
-        runs: [{ ...ended, state }],
-      }),
-      NOW,
-    );
-    expect(view.roadmaps[0]?.continueWith).toMatchObject({ developers: 2, model: "haiku" });
-  });
 });
 
-describe("a run that keeps going (FR-GUI-093)", () => {
-  it("TC-GUI-152: the frame says why the run waits, and a task in progress but not running in it isn't shown as worked on", () => {
+describe("a run that keeps going", () => {
+  it("FR-GUI-120: a task in progress but not running in it isn't shown as worked on", () => {
     const live = run(1, [4], []);
     const until = "2026-11-24T18:00:00.000Z";
     const waitingRun = {
@@ -526,7 +366,6 @@ describe("a run that keeps going (FR-GUI-093)", () => {
       }),
       NOW,
     );
-    expect(view.roadmaps[0]?.run?.waiting).toEqual({ reason: "Claude's usage limit is reached.", until });
     const byId = new Map(view.tasks.map((item) => [item.id, item]));
     expect(byId.get(5)).toMatchObject({ mode: null, runId: null });
     expect(byId.get(4)).toMatchObject({ mode: null });
@@ -549,83 +388,5 @@ describe("a run that keeps going (FR-GUI-093)", () => {
       ).tasks[0]?.run?.pmAnswer;
     expect(viewOf([pm])).toEqual({ question: "Which account?", answer: "Use a mock" });
     expect(viewOf([pm, { question: "Which account?", answer: "Mine", afterAttempt: 9 }])).toBeNull();
-  });
-});
-
-describe("FR-GUI-094, FR-GUI-095: a roadmap's finished run to review", () => {
-  const ended = (runId: string, roadmapId = 1) => {
-    const source = run(roadmapId, [1], [], false);
-    return {
-      ...source,
-      state: {
-        ...source.state,
-        runId,
-        runBranch: `luseen/auto/${runId}/run`,
-        finishedAt: minutesAgo(5),
-        outcome: "completed" as const,
-        tasks: source.state.tasks.map((item) => ({ ...item, status: "done" as const })),
-      },
-    };
-  };
-  const overview = { roadmaps: [roadmap(1, [{ id: 1, tasks: [task(1, 1, { status: "done" })] }])], unassigned: [] };
-  const review = (files: number, commits = 2): RunReviewSource => ({
-    currentBranch: "main",
-    commits,
-    files: Array.from({ length: files }, (_, index) => `src/file-${index}.ts`),
-  });
-
-  it("TC-GUI-157: a review run whose merge would change 205 files lists 200 of them and counts all", () => {
-    const view = buildCanvas(
-      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(205)]]) }),
-      NOW,
-    );
-    expect(view.roadmaps[0]?.review).toMatchObject({ fileCount: 205, isMerged: false });
-    expect(view.roadmaps[0]?.review?.files).toHaveLength(200);
-  });
-
-  it("TC-GUI-154: the newest ended run with a branch is the review run, with its branch and what merging brings", () => {
-    const runs = [ended("20261125-100000"), ended("20261124-100000")];
-    const view = buildCanvas(sources({ overview, runs, reviews: new Map([["20261125-100000", review(2)]]) }), NOW);
-    expect(view.roadmaps[0]).toMatchObject({
-      branch: "luseen/auto/20261125-100000/run",
-      review: {
-        runId: "20261125-100000",
-        outcome: "completed",
-        tasksDone: 1,
-        tasksTotal: 1,
-        runBranch: "luseen/auto/20261125-100000/run",
-        currentBranch: "main",
-        commits: 2,
-        fileCount: 2,
-        isMerged: false,
-      },
-    });
-    expect(view.roadmaps[0]?.pastRuns[0]).toMatchObject({ tasksDone: 1, tasksBlocked: 0 });
-    expect(reviewCandidates(runs, 1).map((item) => item.state.runId)).toEqual(["20261125-100000", "20261124-100000"]);
-  });
-
-  it("TC-GUI-155: a run branch with nothing HEAD doesn't have is merged, and suggests nothing", () => {
-    const view = buildCanvas(
-      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(0, 0)]]) }),
-      NOW,
-    );
-    expect(view.roadmaps[0]?.review?.isMerged).toBe(true);
-    expect(nextStep(view, true)).toBeNull();
-  });
-
-  it("TC-GUI-156: a live run of the roadmap means no review run, and its branch is the live run's", () => {
-    const live = run(1, [1], []);
-    const runs = [live, ended("20261124-100000")];
-    expect(reviewCandidates(runs, 1)).toEqual([]);
-    const view = buildCanvas(sources({ overview, runs, reviews: new Map() }), NOW);
-    expect(view.roadmaps[0]).toMatchObject({ review: null, branch: live.state.runBranch });
-  });
-
-  it("TC-GUI-158: a run ready to review is the next step until it's merged", () => {
-    const view = buildCanvas(
-      sources({ overview, runs: [ended("20261125-100000")], reviews: new Map([["20261125-100000", review(1)]]) }),
-      NOW,
-    );
-    expect(nextStep(view, true)).toEqual({ kind: "review", roadmapId: 1, runId: "20261125-100000" });
   });
 });

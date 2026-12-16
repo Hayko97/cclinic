@@ -418,7 +418,7 @@ async function answerQuestions(state: ChatState, waiting: WaitingQuestions): Pro
     return question === undefined || answer === null || answerProblem(question, answer) !== undefined;
   };
   const firstOpen = questions.findIndex((_question, at) => isOpen(at));
-  // FR-PLAN-068: answers all picked elsewhere, such as in the GUI, are shown and sent only once the user agrees.
+  // FR-PLAN-068: answers all picked elsewhere, such as in Claude Code, are shown and sent only once the user agrees.
   const isPickedElsewhere = firstOpen === -1;
   let index = isPickedElsewhere ? questions.length : firstOpen;
   for (;;) {

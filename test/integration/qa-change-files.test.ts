@@ -9,10 +9,8 @@ import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
 import { openWorkflowStore } from "../../src/adapters/storage/workflow-store.js";
-import { answerChange } from "../../src/application/gui-answers.js";
 import { createProjectServer, runSessionLink } from "../../src/cli/mcp-command.js";
 import { createReporter } from "../../src/cli/reporter.js";
-import { buildCanvas } from "../../src/core/canvas.js";
 import { answerPending, type WorkflowState } from "../../src/core/workflow.js";
 import { makeTempFolder, writeProject, isQaStartQuestion, RUN_QA_ANSWER } from "../support/helpers.js";
 
@@ -339,30 +337,6 @@ describe("QA: the end question with the change's own files (FR-MCP-067)", () => 
     tasks?.close();
     expect(added).toMatchObject({ title: "Finish the gui change left open at qa", spec: SPEC });
     expect(saved(root)).toMatchObject({ status: "open", changeType: "bug" });
-  });
-
-  it("the GUI shows the waiting end-files question with its labels, and records an answer", async () => {
-    const { root } = makeRepo();
-    const { call } = await openAtQa(root, null);
-    await call("workflow_begin", { changeType: "bug", spec: SPEC });
-    const store = openWorkflowStore(root);
-    const states = await store.list();
-    const view = JSON.stringify(
-      buildCanvas(
-        { overview: { roadmaps: [], unassigned: [] }, runs: [], workflows: states, problems: [] },
-        new Date(),
-      ),
-    );
-    for (const label of ["Commit its files first", "Save it as a task", "End it, leave the files", "Keep it"])
-      expect(view).toContain(label);
-    const question = states.find((item) => item.key === "branch-main")?.pending?.question;
-    const result = await answerChange(
-      { update: (key, decide) => store.update(key, decide), now: () => new Date() },
-      "branch-main",
-      { question, answer: "commit" },
-    );
-    expect(result).toMatchObject({ status: "answered" });
-    expect(saved(root).pending).toMatchObject({ kind: "end-files", answer: "commit" });
   });
 });
 

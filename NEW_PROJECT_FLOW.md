@@ -2,14 +2,14 @@
 
 Every command you run to start a new project with luseen, in order, with what to type and what to answer. Copy them one step at a time.
 
-For a codebase that already works, see [SETUP_FLOW.md, Path B](SETUP_FLOW.md#4-path-b-an-existing-project). More detail: [PLANNING_FLOW.md](PLANNING_FLOW.md), [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md), [AUTO_FLOW.md](AUTO_FLOW.md), [GUI_FLOW.md](GUI_FLOW.md).
+For a codebase that already works, see [SETUP_FLOW.md, Path B](SETUP_FLOW.md#4-path-b-an-existing-project). More detail: [PLANNING_FLOW.md](PLANNING_FLOW.md), [DEVELOPMENT_FLOW.md](DEVELOPMENT_FLOW.md), [AUTO_FLOW.md](AUTO_FLOW.md).
 
 ```mermaid
 flowchart LR
     S1[1. Install] --> S2[2. Folder +<br/>brief] --> S3[3. luseen] --> S4[4. Review +<br/>commit] --> S5[5. luseen plan] --> S6[6. Build tasks<br/>with your agent] --> S7[7. Preview +<br/>design] --> S8[8. luseen auto]
 ```
 
-> **The quick way: let the PM set it up.** In an empty folder, run `luseen` in a terminal, or `luseen gui` and click **Start a new project**. The PM interviews you, reads the files you attach, and writes the brief (step 2) as `README.md`. Approving the brief is the only click: luseen then writes the specs and the agent setup (step 3), saves the first roadmap the PM proposes (step 5), and makes the design system for a project with screens (step 7), all in the same chat. Then go on from step 4 (review and commit) and step 6.
+> **The quick way: let the PM set it up.** In an empty folder, run `luseen` in a terminal, or open the folder in Claude Code and say what you want to build. The PM interviews you, reads the files you attach, and writes the brief (step 2) as `README.md`. Approving the brief is the only approval asked (if Claude Code can't ask it with a card, answer it with `luseen approve`): luseen then writes the specs and the agent setup (step 3), saves the first roadmap the PM proposes (step 5), and makes the design system for a project with screens (step 7), all in the same chat. Then go on from step 4 (review and commit) and step 6.
 >
 > **Doing it by hand?** Order matters: `luseen plan` needs `.luseen/sdd/`, and `luseen` needs at least one file to read. So: brief first, then `luseen`, then `luseen plan`.
 
@@ -182,7 +182,7 @@ Other planning commands:
 | `luseen plan --task --roadmap 1` | Add one task to roadmap 1            |
 | `luseen plan --resume`           | Continue a planning session you left |
 
-Prefer a browser? `luseen gui`, then **New roadmap** on the canvas.
+Prefer Claude Code? Say "plan a roadmap for the first release", or run `/luseen:plan`.
 
 ---
 
@@ -263,14 +263,18 @@ git log luseen/auto/<run-id>/run        # the work
 git merge luseen/auto/<run-id>/run      # merge it when you're happy
 ```
 
-Usage limit reached? The run stops cleanly. Continue it later from `luseen gui`.
+Usage limit reached? The run stops cleanly. Continue it later by running `luseen auto --roadmap 1` again.
+
+A task blocked with a question for you? The report shows it. Answer it with `luseen auto answer <task-id> "<answer>"`, and run `luseen auto --roadmap 1` again if the run has ended.
+
+To watch a run, open the process pane in Claude Code (`/process`), or run `luseen process`. To merge the run branch, use Git as above, or ask Claude Code to.
 
 ---
 
 ## Every day
 
 ```bash
-luseen gui                      # roadmap canvas, running agents, questions waiting for you
+luseen process                  # the current change, roadmaps and running agents
 luseen tasks list               # open tasks
 luseen tasks show 5             # one task in full
 luseen plan --task              # a new idea, as one task
@@ -309,13 +313,13 @@ luseen skills                   # updates the skills and AGENTS.md section. No C
 
 ## When something goes wrong
 
-| You see                                        | Do                                                                                               |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `luseen plan`: `.luseen/sdd` doesn't exist     | Run `luseen` first (step 3)                                                                      |
-| `luseen`: "Nothing to analyse in …"            | Run `luseen` in a terminal, or `luseen gui`, to start with the PM; or write `README.md` (step 2) |
-| `luseen plan` exits 2 about Claude or `claude` | `claude auth login`                                                                              |
-| Exit 4, usage limit                            | Wait for the reset, run the same command again                                                   |
-| `luseen auto` refuses to start                 | Commit everything, then `luseen auto --dry-run` to see why                                       |
-| The agent skips the steps                      | `luseen skills`, and check `CLAUDE.md` contains `@AGENTS.md`                                     |
-| `luseen: command not found`                    | Use `npx luseen`, or add npm's global bin to `PATH`                                              |
-| Anything else                                  | `luseen doctor`, or `luseen guide`                                                               |
+| You see                                        | Do                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------ |
+| `luseen plan`: `.luseen/sdd` doesn't exist     | Run `luseen` first (step 3)                                                    |
+| `luseen`: "Nothing to analyse in …"            | Run `luseen` in a terminal to start with the PM; or write `README.md` (step 2) |
+| `luseen plan` exits 2 about Claude or `claude` | `claude auth login`                                                            |
+| Exit 4, usage limit                            | Wait for the reset, run the same command again                                 |
+| `luseen auto` refuses to start                 | Commit everything, then `luseen auto --dry-run` to see why                     |
+| The agent skips the steps                      | `luseen skills`, and check `CLAUDE.md` contains `@AGENTS.md`                   |
+| `luseen: command not found`                    | Use `npx luseen`, or add npm's global bin to `PATH`                            |
+| Anything else                                  | `luseen doctor`, or `luseen guide`                                             |

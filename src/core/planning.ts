@@ -1,6 +1,6 @@
 /** Planning a roadmap or a single task with the PM agent (spec: roadmap-planning). */
 import { z } from "zod";
-import { TOOL_INPUT_SHORT_CHARS } from "./constants/gui.js";
+import { TOOL_INPUT_SHORT_CHARS } from "./constants/sessions.js";
 import {
   ASK_TOOL_NAME,
   ATTACHMENT_LIMITS,
@@ -390,7 +390,7 @@ export function userPartOf(message: string): string {
 
 /**
  * FR-PLAN-031, FR-PLAN-038: what a message in the transcript shows as the user's: their own words, or the message a
- * Retry request repeated; null for luseen's other notes. The terminal, the GUI and the waiting-message rule all read
+ * Retry request repeated; null for luseen's other notes. The terminal and the waiting-message rule both read
  * messages this way.
  */
 export function shownUserMessage(text: string): string | null {
@@ -507,25 +507,6 @@ export function answersMessage(
     lines.push(`${question.header}: ${answerText(question, answer)}`);
   }
   return { message: lines.join("\n") };
-}
-
-/**
- * FR-PLAN-065: what a sent message answered of each question, when it's the answers message for them; null when it
- * isn't, as for a message typed instead.
- */
-export function answeredIn(message: string, questions: readonly PlanQuestion[]): string[] | null {
-  const lines = message.split("\n");
-  if (lines.length < questions.length) return null;
-  const answered: string[] = [];
-  for (const [index, question] of questions.entries()) {
-    const prefix = `${question.header}: `;
-    const isLast = index === questions.length - 1;
-    // A typed answer may have lines of its own, so the last question takes the rest.
-    const line = isLast ? lines.slice(index).join("\n") : (lines[index] ?? "");
-    if (!line.startsWith(prefix)) return null;
-    answered.push(line.slice(prefix.length));
-  }
-  return answered;
 }
 
 /** FR-PLAN-066: one waiting question as the terminal asks it, with its options numbered and Other last. */
@@ -882,7 +863,7 @@ export function nextPlanId(existing: readonly string[]): string {
 
 const PLACE_NAMES: Readonly<Record<HolderPlace, string>> = {
   terminal: "a terminal (luseen plan)",
-  gui: "the GUI",
+  gui: "an older luseen's GUI",
   "claude-code": "Claude Code",
 };
 

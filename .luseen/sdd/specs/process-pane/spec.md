@@ -4,9 +4,9 @@
 
 Show, live and beside the Claude Code chat, how luseen's AI works on the project: which agent does each step of a change, what each step produced, every QA and review round and the loops back to the developer, and for a roadmap the whole planning flow from the PM's interview to the tasks, so nothing the agents do is hidden.
 
-It's a pane, drawn by a Claude Code mod that ships as a second plugin, `luseen-pane`, in luseen's marketplace. The `luseen` plugin keeps shipping no hooks ([claude-plugin](../claude-plugin/spec.md) FR-PLUG-005), so it stays fit for Anthropic's directory. The web GUI ([gui](../gui/spec.md)) doesn't change.
+It's a pane, drawn by a Claude Code mod that ships as a second plugin, `luseen-pane`, in luseen's marketplace. The `luseen` plugin keeps shipping no hooks ([claude-plugin](../claude-plugin/spec.md) FR-PLUG-005), so it stays fit for Anthropic's directory. luseen has no web GUI ([gui](../gui/spec.md)): the pane is where the process is seen.
 
-The pane holds no product logic. It watches luseen's files and runs one new command, `luseen process --json`, which builds the whole picture from the workflow state ([mcp-server](../mcp-server/spec.md)), auto runs ([automated-mode](../automated-mode/spec.md)), planning sessions ([roadmap-planning](../roadmap-planning/spec.md)) and tasks ([task-tracking](../task-tracking/spec.md)), reusing the GUI's own derivation (`src/core/task-steps.ts`, `src/core/canvas.ts`). The pane is read-only: it never answers a question or starts anything.
+The pane holds no product logic. It watches luseen's files and runs one new command, `luseen process --json`, which builds the whole picture from the workflow state ([mcp-server](../mcp-server/spec.md)), auto runs ([automated-mode](../automated-mode/spec.md)), planning sessions ([roadmap-planning](../roadmap-planning/spec.md)) and tasks ([task-tracking](../task-tracking/spec.md)), reusing the step derivation of `src/core/task-steps.ts` and `src/core/canvas.ts` (gui FR-GUI-120). The pane is read-only: it never answers a question or starts anything.
 
 ## How it fits together
 
@@ -91,7 +91,7 @@ luseen process --json  ──reads──  .luseen/workflow/*.json + events/*.jso
 | FR-PANE-024 | The pane must have three views, Change, Roadmap and Timeline, switched with buttons, opening on Change. Change draws `change.flow`; Roadmap draws `planning` and then `roadmaps`, and choosing a task shows that task's flow in the Change view; Timeline lists `timeline`. | confirmed | `user request`, `pane/hooks/register.tsx` `ui.render` (views), `pane/hooks/register.test.tsx` TC-PANE-037, TC-PANE-044 |
 | FR-PANE-025 | In Claude Code's desktop app and VS Code, the Change view's flow and the Roadmap view's planning phases must be drawn as an `Svg` diagram: one node per step or round, left to right, with each node's state colour and text label, role names under it, arrows between steps, and a curved arrow from each failed QA round or `changes` review back to Implement. The state must also be written in words, not shown by colour alone. | confirmed | `user request`, Claude Code `Svg` element (desktop, vscode, mobile), `pane/hooks/register.tsx` `flowSvg`, `flowAlt`, `pane/hooks/register.test.tsx` TC-PANE-038, TC-PANE-039 |
 | FR-PANE-026 | In the terminal, where there's no `Svg`, the same views must be drawn as text rows: one row per step or round, with a state mark (`✓` passed, `●` running, `…` waiting, `✗` failed, `↺` sent back, `–` skipped, `○` not started) and its word, its roles and its documents, and a `↺ back to Implement` row after each loop. | confirmed | `user request`, Claude Code terminal surface (no `Svg`), `pane/hooks/register.tsx` `stepRows`, `MARKS`, `pane/hooks/register.test.tsx` TC-PANE-040 |
-| FR-PANE-027 | Each document must be shown with its label and path, and in the desktop app and VS Code with an Open button that opens the file with the system's default app (`open`, `xdg-open` or `start`), because those surfaces open only `https:` links. A waiting question must be shown with its answers and the words "Answer it in the chat", and the pane must offer no way to answer it. | confirmed | `user request`, `src/core/gui.ts` (read-only mirror, FR-GUI-044), `pane/hooks/register.tsx` `documentRows`, `openDocument`, `pane/hooks/register.test.tsx` TC-PANE-041 |
+| FR-PANE-027 | Each document must be shown with its label and path, and in the desktop app and VS Code with an Open button that opens the file with the system's default app (`open`, `xdg-open` or `start`), because those surfaces open only `https:` links. A waiting question must be shown with its answers and the words "Answer it in the chat", and the pane must offer no way to answer it. | confirmed | `user request`, `pane/hooks/register.tsx` `documentRows`, `openDocument`, `pane/hooks/register.test.tsx` TC-PANE-041 |
 | FR-PANE-028 | When `luseen process --json` fails, exits non-zero or prints something that isn't a snapshot, the pane must keep showing the last snapshot, say at the top that it couldn't refresh with the first line of the error, and try again on the next change on disk. Before any snapshot, it must say so instead of drawing an empty diagram. | confirmed | `user request`, `pane/hooks/register.tsx` `refresh`, `pane/hooks/register.test.tsx` TC-PANE-042, TC-PANE-043 |
 
 ## Changes to other specs
@@ -114,8 +114,7 @@ luseen process --json  ──reads──  .luseen/workflow/*.json + events/*.jso
 
 ## Non-goals
 
-- Answering gates, starting runs or planning from the pane. The chat and the web GUI do that.
-- Changing the web GUI.
-- Showing the full transcript of a session. The web GUI's session mirror does that.
+- Answering gates, starting runs or planning from the pane. The chat and the terminal do that.
+- Showing the full transcript of a session. Claude Code's own session history does that.
 - Reading inside agents' transcripts to infer roles in an interactive change. Roles come from events and state.
 - Putting the pane in the `luseen` plugin.

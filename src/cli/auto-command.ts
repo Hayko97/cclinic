@@ -11,7 +11,6 @@ import {
   findEarlierRuns,
   missingFromHead,
 } from "../adapters/git/run-branches.js";
-import { savePlanLimits } from "../adapters/config/limits-store.js";
 import { claudeTranscriptPath, runAgent } from "../adapters/llm/agent-process.js";
 import { toJsonSchemaObject } from "../adapters/llm/retry.js";
 import { notifyUser } from "../adapters/notify/desktop-notifier.js";
@@ -20,8 +19,10 @@ import {
   acquireRunLock,
   checkNoRunGoing,
   createRunFiles,
+  findRunWaitingForAnswer,
   isRunFolderUsed,
   runFolder,
+  saveRunAnswer,
   takeEarlierAnswers,
   takeRunAnswer,
 } from "../adapters/storage/run-store.js";
@@ -244,10 +245,6 @@ function agentRunner(settings: {
         prompt: call.prompt,
         model: settings.model,
         effort: settings.effort,
-        // FR-AUTO-041: each plan-limits report is saved for the GUI; failing to save it never stops the agent.
-        onLimits: (limits) => {
-          savePlanLimits(settings.context.environment, limits).catch(() => undefined);
-        },
         ...(call.schema === undefined ? {} : { jsonSchema: toJsonSchemaObject(call.schema) }),
         ...agentTools(call.role),
         environment: settings.context.environment,
@@ -349,7 +346,10 @@ function initialRuns(
 
 function summary(state: RunState, reportFile: string): string {
   const lines = state.tasks.map(
-    (run) => `  #${run.taskId} ${run.title}: ${run.status}${run.reason === null ? "" : ` (${run.reason})`}`,
+    (run) =>
+      `  #${run.taskId} ${run.title}: ${run.status}${run.reason === null ? "" : ` (${run.reason})`}` +
+      // FR-AUTO-064: how to answer its question.
+      (run.status === "needs-you" ? `. Answer with: luseen auto answer ${run.taskId} "<answer>"` : ""),
   );
   return [
     `Run ${state.runId} ${state.outcome ?? "ended"}. Branch: ${state.runBranch}`,
@@ -570,4 +570,21 @@ export async function runAutoCommand(options: AutoOptions, context: CommandConte
   } finally {
     await releaseLock();
   }
+}
+
+/**
+ * FR-AUTO-064: saves the user's answer to a task's waiting question in the newest run that asks it. A live run starts
+ * the task's next attempt with it; an ended one leaves it for the next run on the roadmap. Uses no Claude.
+ */
+export async function runAutoAnswerCommand(
+  taskId: number,
+  answer: string,
+  options: { readonly dir?: string },
+  context: CommandContext,
+): Promise<void> {
+  const target = await projectFolder(options.dir);
+  const runId = await findRunWaitingForAnswer(target, taskId);
+  if (runId === undefined) throw new UsageError(`No automated run has a question waiting for task #${taskId}.`);
+  await saveRunAnswer(target, runId, taskId, answer);
+  context.reporter.result(`Sent your answer to task #${taskId} (run ${runId}).`);
 }

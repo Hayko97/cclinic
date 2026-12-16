@@ -52,10 +52,10 @@ module.exports = {
       to: { path: "(^|node_modules/)@clack/" },
     },
     {
-      // FR-GUI-046: the GUI's server is the only HTTP code.
-      name: "http-only-in-http-adapter",
+      // FR-GUI-115: luseen serves nothing over HTTP, so no module uses node:http or node:https.
+      name: "no-http-server",
       severity: "error",
-      from: { pathNot: "^src/adapters/http/" },
+      from: {},
       to: { dependencyTypes: ["core"], path: "^(node:)?https?$" },
     },
     { name: "no-circular", severity: "error", from: {}, to: { circular: true } },

@@ -1,5 +1,5 @@
 /** The MCP planning tools through a real MCP client, connected in memory (roadmap-planning, mcp-server). */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { select } from "@clack/prompts";
@@ -280,14 +280,14 @@ describe("planning tools in Claude Code", () => {
     expect(store()?.listRoadmaps()).toHaveLength(2);
   });
 
-  it("TC-PLAN-066: without elicitation the proposal waits, and luseen approve saves it while Claude Code holds the session", async () => {
+  it("TC-PLAN-066, TC-GUI-197: without elicitation the proposal waits, and luseen approve saves it while Claude Code holds the session", async () => {
     const root = project();
     const { call } = await connect(root);
     const planId = await begin(call);
     const waiting = await call("plan_propose", { planId, proposal: roadmap() });
     expect(waiting).toMatchObject({ status: "waiting-for-approval", isError: false });
-    expect(String(waiting["message"])).toContain("Needs you");
     expect(String(waiting["message"])).toContain("luseen approve");
+    expect(String(waiting["message"])).not.toMatch(/GUI|Needs you/);
     selectMock.mockResolvedValueOnce("approve");
     await runApproveCommand(root, context);
     expect(output.out).toBe("Saved roadmap #2. Run it with: luseen auto --roadmap 2\n");
@@ -503,6 +503,76 @@ describe("a new project's brief", () => {
     const roadmapSession = await drivenSession(root);
     const roadmapServer = await connect(root, { plan: roadmapSession.id });
     expect((await roadmapServer.client.listTools()).tools.map((tool) => tool.name)).not.toContain("brief_propose");
+  });
+
+  /** A new project's session in Claude Code's own server, its brief waiting, held by another live process. */
+  async function waitingBrief() {
+    const empty = makeTempFolder();
+    const { call } = await connect(empty);
+    const planId = await begin(call, { kind: "new-project" });
+    writeProject(empty, { "outside/spec.pdf": "%PDF-1.4\n" });
+    const store = openPlanStore(empty);
+    const stored = await store.copyAttachments(planId, [
+      { file: path.join(empty, "outside/spec.pdf"), name: "spec.pdf" },
+    ]);
+    await store.update(planId, (current) => ({ save: { ...current, attachments: stored }, value: undefined }));
+    rmSync(path.join(empty, "outside"), { recursive: true });
+    const waiting = await call("brief_propose", { planId, markdown: brief, hasScreens: false });
+    // FR-PLAN-032: held elsewhere, as by the Claude Code session that proposed it.
+    await store.update(planId, (current) => ({
+      save: { ...current, holder: { place: "claude-code" as const, pid: process.ppid } },
+      value: undefined,
+    }));
+    return { empty, planId, waiting };
+  }
+
+  it("TC-PLAN-111, TC-GUI-198: without elicitation the brief waits for luseen approve, then plan_status, and nothing is written", async () => {
+    const { empty, planId, waiting } = await waitingBrief();
+    expect(waiting).toMatchObject({ status: "waiting-for-approval", isError: false });
+    const message = String(waiting["message"]);
+    expect(message).toContain('"luseen approve" in their own terminal');
+    expect(message).toContain("plan_status");
+    expect(message).not.toMatch(/GUI|Needs you|luseen gui/);
+    expect((await openPlanStore(empty).read(planId))?.project).toMatchObject({
+      phase: "brief",
+      brief: { markdown: brief },
+    });
+    expect(existsSync(path.join(empty, "README.md"))).toBe(false);
+  });
+
+  it("TC-PLAN-112: luseen approve offers the waiting brief; approve writes it and says what's next", async () => {
+    const { empty, planId } = await waitingBrief();
+    selectMock.mockImplementationOnce((options) => {
+      expect(options.message).toContain(`Approve the brief of planning session ${planId}?`);
+      expect(options.options.map((option) => option.value)).toEqual(["approve", "keep chatting", "cancel"]);
+      return Promise.resolve("approve");
+    });
+    await runApproveCommand(empty, context);
+    expect(readFileSync(path.join(empty, "README.md"), "utf8")).toContain("# Clinic booking");
+    expect(existsSync(path.join(empty, "docs", "spec.pdf"))).toBe(true);
+    expect((await openPlanStore(empty).read(planId))?.project?.phase).toBe("specs");
+    expect(output.out).toContain(
+      `Continue in the Claude Code session that holds it, or run \`luseen plan --resume ${planId}\`.`,
+    );
+  });
+
+  it("TC-PLAN-112: cancel cancels the waiting brief while another place holds it, and writes nothing", async () => {
+    const { empty, planId } = await waitingBrief();
+    selectMock.mockResolvedValueOnce("cancel");
+    await runApproveCommand(empty, context);
+    expect((await openPlanStore(empty).read(planId))?.status).toBe("cancelled");
+    expect(existsSync(path.join(empty, "README.md"))).toBe(false);
+    expect(existsSync(path.join(empty, "docs"))).toBe(false);
+  });
+
+  it("TC-PLAN-112: keep chatting changes nothing, and the brief stays waiting", async () => {
+    const { empty, planId } = await waitingBrief();
+    const before = await openPlanStore(empty).read(planId);
+    selectMock.mockResolvedValueOnce("keep chatting");
+    await runApproveCommand(empty, context);
+    expect(output.out).toContain("The brief stays waiting.");
+    expect(await openPlanStore(empty).read(planId)).toEqual(before);
+    expect(existsSync(path.join(empty, "README.md"))).toBe(false);
   });
 
   it("TC-MCP-080 (QA): Claude Code's own server never offers brief_propose", async () => {

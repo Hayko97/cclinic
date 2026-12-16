@@ -1,4 +1,4 @@
-/** A task's workflow steps, as the task panel shows them (spec: gui FR-GUI-056). Pure: no I/O. */
+/** A task's workflow steps, as the task panel shows them (spec: process-pane). Pure: no I/O. */
 import type { AgentSession, TaskRunStatus } from "./automation.js";
 import { STEPS, type WorkflowState } from "./workflow.js";
 
@@ -8,7 +8,7 @@ export interface StepRow {
   /** Such as `qa` or `spec-review`, the same in every round. */
   readonly step: string;
   readonly round: number | null;
-  /** FR-GUI-092: the attempt at the task the step was part of, in a run; null for a change's steps. */
+  /** The attempt at the task the step was part of, in a run; null for a change's steps. */
   readonly attempt: number | null;
   readonly status: StepStatus;
   readonly startedAt: string | null;
@@ -39,7 +39,7 @@ function parseStepName(name: string): { readonly step: string; readonly round: n
 }
 
 /**
- * FR-GUI-056, FR-GUI-092: one row per agent session of the task in a run, in the order they started, then the
+ * One row per agent session of the task in a run, in the order they started, then the
  * merge. Rounds are compared within their attempt: a review round with a later round of the same step sent the work
  * back, and a diagnosis or PM round with a later one wasn't valid. The last work step of an attempt that failed
  * before its merge, and the last session of a blocked task, failed.
@@ -112,7 +112,7 @@ function row(step: string, status: StepStatus, round: number | null = null, ende
 }
 
 /**
- * FR-GUI-056: a change's steps from its workflow state. Steps before the current one passed or were skipped; QA
+ * A change's steps from its workflow state. Steps before the current one passed or were skipped; QA
  * and code review list each round with its result, and the current one has a round in progress.
  */
 export function workflowSteps(state: WorkflowState): StepsView {

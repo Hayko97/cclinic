@@ -30,7 +30,7 @@ import {
   type RunSummary,
   type WorkflowTool,
 } from "../application/workflow-tools.js";
-import { describeProjectStep } from "../application/new-project.js";
+import { approveBrief, describeProjectStep } from "../application/new-project.js";
 import type { PlanRecords } from "../application/planning-session.js";
 import {
   dryRunPreviewSchema,
@@ -189,12 +189,12 @@ function hostProjectPorts(target: string, records: PlanRecords, version: string)
 
 /**
  * onboarding FR-ONB-019: what to do next in the open new project's setup, changing nothing; a setup another place
- * (the terminal, the GUI or another Claude Code conversation) is running is left to it.
+ * (the terminal or another Claude Code conversation) is running is left to it.
  */
 async function describeOpenSetup(target: string, version: string, session: PlanSession): Promise<string> {
   const { records } = decisionPorts(target);
   const holder = session.holder;
-  // Held by a live terminal, GUI or other Claude Code conversation (QA: OBS-2), not by this server.
+  // Held by a live terminal or other Claude Code conversation (QA: OBS-2), not by this server.
   if (holder !== null && holder.pid !== HOST_HOLDER.pid && isProcessRunning(holder.pid))
     return projectHeldElsewhere(
       session.id,
@@ -397,6 +397,35 @@ export async function runMcpCommand(options: McpOptions, context: CommandContext
   if (options.plan === undefined && existsSync(projectPaths(target, undefined).out)) await releaseHeldPlans(target);
 }
 
+/** FR-PLAN-069: a new project's brief waiting for the user's approval. */
+function isBriefWaiting(session: PlanSession): boolean {
+  return session.project?.phase === "brief" && session.project.brief !== null;
+}
+
+/** FR-PLAN-069: approves or cancels a new project's waiting brief, as brief_propose's own question does. */
+async function answerBrief(target: string, session: PlanSession, context: CommandContext): Promise<void> {
+  const brief = session.project?.brief;
+  if (brief == null) return;
+  const answer = await chooseFrom(
+    `${brief.markdown.trim()}\n\nApprove the brief of planning session ${session.id}?`,
+    PROPOSAL_ANSWERS.map((value) => ({ value, name: value })),
+  );
+  if (answer === "keep chatting") {
+    context.reporter.result("The brief stays waiting. Tell the PM what to change.");
+    return;
+  }
+  const ports = decisionPorts(target);
+  if (answer === "cancel") {
+    const cancelled = await cancelSession(ports, session.id, { pid: process.pid, isRunning: isProcessRunning });
+    context.reporter.result(cancelled.message);
+    return;
+  }
+  const saved = await approveBrief(hostProjectPorts(target, ports.records, context.version), session.id);
+  context.reporter.result(
+    `${saved}\n\nContinue in the Claude Code session that holds it, or run \`luseen plan --resume ${session.id}\`.`,
+  );
+}
+
 /** FR-PLAN-045: a proposal a Claude Code session couldn't ask about, approved or cancelled here. */
 async function answerProposal(target: string, session: PlanSession, context: CommandContext): Promise<void> {
   if (session.proposal === null) return;
@@ -423,10 +452,10 @@ export async function runApproveCommand(given: string | undefined, context: Comm
   const target = await projectFolder(given);
   const store = openWorkflowStore(target);
   const waiting = (await store.list()).filter((state) => state.pending !== null && state.pending.answer === null);
-  const proposals = (await planStoreFor(target).list()).sessions.filter(
-    (session) => session.status === "open" && session.proposal !== null,
-  );
-  if (waiting.length === 0 && proposals.length === 0) {
+  const open = (await planStoreFor(target).list()).sessions.filter((session) => session.status === "open");
+  const proposals = open.filter((session) => session.proposal !== null);
+  const briefs = open.filter(isBriefWaiting);
+  if (waiting.length === 0 && proposals.length === 0 && briefs.length === 0) {
     context.reporter.result("No question is waiting for your answer.");
     return;
   }
@@ -436,13 +465,14 @@ export async function runApproveCommand(given: string | undefined, context: Comm
       value: session,
       name: `Approve the proposal of planning session ${session.id}?`,
     })),
+    ...briefs.map((session) => ({ value: session, name: `Approve the brief of planning session ${session.id}?` })),
   ];
   const chosen =
     choices.length === 1 && choices[0] !== undefined
       ? choices[0].value
       : await chooseFrom("Which question do you want to answer?", choices);
   if ("target" in chosen) {
-    await answerProposal(target, chosen, context);
+    await (isBriefWaiting(chosen) ? answerBrief(target, chosen, context) : answerProposal(target, chosen, context));
     return;
   }
   const state: WorkflowState = chosen;

@@ -35,14 +35,6 @@ export interface WorkflowStore {
   save(state: WorkflowState): Promise<void>;
   /** Re-reads the open change under the lock and saves what `change` makes of it (FR-MCP-045). */
   updateOpen(change: (state: WorkflowState) => WorkflowState, signal?: AbortSignal): Promise<void>;
-  /**
-   * Reads the change with `key` under the lock, and saves the state `decide` returns, if any, before the lock is
-   * released, so nothing is written between the read and the save (FR-GUI-038).
-   */
-  update<T>(
-    key: string,
-    decide: (state: WorkflowState | undefined) => { readonly save?: WorkflowState; readonly value: T },
-  ): Promise<T>;
   /** FR-MCP-066: the ended changes kept while their files are uncommitted. Unreadable ones are left out. */
   listEnded(): Promise<readonly WorkflowState[]>;
   /** FR-MCP-066: moves the ended change saved under `key` to the kept changes, if there is one. */
@@ -230,7 +222,7 @@ export function openWorkflowStore(target: string): WorkflowStore {
         }
       }),
     listReadable: async () => {
-      // A folder that can't be read is a problem to show, not an empty list (FR-GUI-014).
+      // A folder that can't be read is a problem to show, not an empty list.
       const listing = await listFolder(folder);
       if (listing.kind === "unreadable") return { states: [], problems: [listing.problem] };
       const names = listing.names.filter((name) => name.endsWith(STATE_EXTENSION));
@@ -280,18 +272,6 @@ export function openWorkflowStore(target: string): WorkflowStore {
         const open = (await list()).find(isOpenChange);
         if (open !== undefined)
           await writeState(path.join(folder, `${open.key}${STATE_EXTENSION}`), change(open), open);
-      });
-    },
-    update: async (key, decide) => {
-      // A project with no workflow folder has no change to update, and gets no new files.
-      if (!existsSync(folder)) return decide(undefined).value;
-      return withLock(folder, AbortSignal.timeout(LOCK_WAIT_MS), async () => {
-        // Looked up among the saved states, so the key is never used to build a path.
-        const current = (await list()).find((state) => state.key === key);
-        const decision = decide(current);
-        if (current !== undefined && decision.save !== undefined)
-          await writeState(path.join(folder, `${current.key}${STATE_EXTENSION}`), decision.save, current);
-        return decision.value;
       });
     },
   };

@@ -246,7 +246,7 @@ const GATED_TOOLS: readonly string[] = [
   "preview_start",
 ];
 const SWITCH_IN_TERMINAL =
-  "Your tool can't ask the user this. Ask them to run `luseen disable` (or `luseen tasks disable <id>` for a task) in their own terminal, or to use the GUI's Workflow switch. Never run it yourself.";
+  "Your tool can't ask the user this. Ask them to run `luseen disable` (or `luseen tasks disable <id>` for a task) in their own terminal. Never run it yourself.";
 
 const WORKFLOW_STATUS_TOOL = "workflow_status";
 const WORKFLOW_STATUS_DESCRIPTION =
@@ -535,7 +535,7 @@ export function createWorkflowTools(ports: WorkflowPorts): {
     return { files: files.changedFiles, sharedFiles: notes };
   };
 
-  /** FR-MCP-073: a task the workflow added stays on the board, open, when its change ends with nothing committed. */
+  /** FR-MCP-073: a task the workflow added stays open when its change ends with nothing committed. */
   const reopenAddedTask = (state: WorkflowState): void => {
     const taskId = state.taskId;
     if (!state.isTaskAdded || taskId === null) return;

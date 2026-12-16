@@ -2,9 +2,9 @@
 import { rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { AUTO_FOLDER, AUTO_LOCK_FILE } from "../../core/constants/agents.js";
-import { GUI_FOLDER, GUI_LOCK_FILE } from "../../core/constants/gui.js";
 import {
   LEGACY_IGNORE_FILE,
+  LEGACY_GUI_LOCK,
   LEGACY_TOOL_FOLDER_NAME,
   LOCK_FILE_NAME,
   LUSEEN_IGNORE_FILE,
@@ -30,7 +30,7 @@ export type LegacyProjectState =
 const RUN_LOCKS = [
   LOCK_FILE_NAME,
   path.posix.join(path.posix.relative(TOOL_FOLDER_NAME, AUTO_FOLDER), AUTO_LOCK_FILE),
-  path.posix.join(path.posix.relative(TOOL_FOLDER_NAME, GUI_FOLDER), GUI_LOCK_FILE),
+  LEGACY_GUI_LOCK,
   path.posix.join(path.posix.relative(TOOL_FOLDER_NAME, WORKFLOW_FOLDER), STATE_LOCK_FILE),
 ];
 

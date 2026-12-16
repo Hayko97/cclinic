@@ -8,7 +8,6 @@ import {
   type PlanSession,
 } from "../core/planning.js";
 import {
-  answersToSend,
   newTurnCount,
   pickAnswers,
   resumeMessage,
@@ -130,14 +129,12 @@ describe("waiting questions", () => {
     }
   });
 
-  it("TC-PLAN-068: picks are kept per question; a wrong count or a wrong option is refused; answers need every question", async () => {
+  it("TC-PLAN-068: picks are kept per question; a wrong count or a wrong option is refused", async () => {
     const records = memoryRecords(asked());
     const both = ports(records);
     await pickAnswers(both, "plan-1", [{ options: ["Web"] }]);
     expect((await records.read("plan-1"))?.questions?.answers).toEqual([{ options: ["Web"] }]);
     await expect(pickAnswers(both, "plan-1", [])).rejects.toThrow("each of the 1 questions");
     await expect(pickAnswers(both, "plan-1", [{ options: ["Tablet"] }])).rejects.toThrow("isn't one of its options");
-    expect(await answersToSend(both, "plan-1", [{ options: ["Mobile"] }])).toBe("Platform: Mobile");
-    await expect(answersToSend(both, "plan-1", [null])).rejects.toThrow("choose an answer");
   });
 });

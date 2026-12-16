@@ -32,7 +32,7 @@ export function parseProjectSettings(text: string | undefined, file: string): Pr
   return { workflow: known, values: values.data, problem: null };
 }
 
-export const ENABLE_HINT = "Turn it back on with `luseen enable`, the GUI's Workflow switch, or workflow_switch.";
+export const ENABLE_HINT = "Turn it back on with `luseen enable` or workflow_switch.";
 
 /** FR-MCP-076: what workflow_status tells the agent while the project's workflow is off. */
 export const PROJECT_OFF_MESSAGE = `luseen's workflow is off for this project. Work on the prompt directly: no spec, QA, review, preview, approval or commit steps, and no luseen question cards. ${ENABLE_HINT}`;

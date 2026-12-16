@@ -1,10 +1,9 @@
 /**
  * The Claude plan's usage limits, as Claude Code reports them in a `claude -p` stream's `rate_limit_event`
- * (spec: automated-mode FR-AUTO-041, gui FR-GUI-083). The event isn't documented, so it's read leniently: anything
+ * (spec: automated-mode FR-AUTO-025). The event isn't documented, so it's read leniently: anything
  * missing or of another shape is no limit at all. Pure: no I/O.
  */
 import { z } from "zod";
-import { LIMIT_HIGH_USE } from "./constants/gui.js";
 import { LIMIT_STATUS_MAX_CHARS as STATUS_MAX_CHARS, MS_PER_SECOND } from "./constants/limits.js";
 
 export const LIMITS_VERSION = 1;
@@ -18,7 +17,7 @@ const windowSchema = z.strictObject({
 });
 export type LimitWindow = z.infer<typeof windowSchema>;
 
-/** What `limits.json` holds: the newest windows, and when they were read. Nothing about the account or the work. */
+/** The newest windows a stream reported, and when they were read. Nothing about the account or the work. */
 export const planLimitsSchema = z.strictObject({
   version: z.literal(LIMITS_VERSION),
   readAt: z.string(),
@@ -59,7 +58,7 @@ function windowOf(raw: z.infer<typeof eventWindowSchema> | undefined, status: st
   };
 }
 
-/** FR-AUTO-041: the limits in one stream event, or undefined for any other event or an event of another shape. */
+/** FR-AUTO-025: the limits in one stream event, or undefined for any other event or an event of another shape. */
 export function limitsFromEvent(event: unknown, now: Date): PlanLimits | undefined {
   const parsed = eventSchema.safeParse(event);
   if (!parsed.success) return undefined;
@@ -81,34 +80,4 @@ const ALLOWED = /^allowed/;
 /** FR-AUTO-025: whether these limits stop new work, because a window is used up. */
 export function isLimitReached(limits: PlanLimits): boolean {
   return !ALLOWED.test(limits.status);
-}
-
-/** A window as the top bar shows it. */
-export interface LimitWindowView extends LimitWindow {
-  /** Its reset time has passed, so its saved use is old. */
-  readonly hasReset: boolean;
-}
-
-/** FR-GUI-083: the limits as the top bar shows them, with the same rule a run stops on. */
-export interface LimitsView extends Omit<PlanLimits, "session" | "week"> {
-  readonly session: LimitWindowView | null;
-  readonly week: LimitWindowView | null;
-  /** Reached, and its reset time hasn't passed yet. */
-  readonly isReached: boolean;
-  /** The share at which a window is marked. */
-  readonly highUse: number;
-}
-
-/** Worked out on the server, so the canvas it sends changes when a reset time passes. */
-export function limitsView(limits: PlanLimits, now: Date): LimitsView {
-  const hasPassed = (at: string | null) => at !== null && Date.parse(at) <= now.getTime();
-  const windowView = (window: LimitWindow | null) =>
-    window === null ? null : { ...window, hasReset: hasPassed(window.resetsAt) };
-  return {
-    ...limits,
-    session: windowView(limits.session),
-    week: windowView(limits.week),
-    isReached: isLimitReached(limits) && !hasPassed(limits.resetsAt),
-    highUse: LIMIT_HIGH_USE,
-  };
 }

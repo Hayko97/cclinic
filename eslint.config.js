@@ -9,6 +9,8 @@ const config = tseslint.config(
       ".stryker-tmp/",
       "bin/",
       "test/fixtures/",
+      // Claude Code's agent worktrees are other checkouts of this repository, as in .prettierignore.
+      ".claude/",
       "*.cjs",
       "*.config.js",
       // The process pane is a Claude Code mod, typed by Claude Code's own API and checked with
@@ -25,29 +27,6 @@ const config = tseslint.config(
     rules: {
       "no-restricted-exports": ["error", { restrictDefaultExports: { direct: true, named: true, defaultFrom: true } }],
       "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
-    },
-  },
-  {
-    // The GUI's browser script isn't part of the TypeScript project, so it's linted without type information.
-    files: ["src/gui/**/*.js"],
-    ...tseslint.configs.disableTypeChecked,
-    languageOptions: {
-      ...tseslint.configs.disableTypeChecked.languageOptions,
-      sourceType: "module",
-      globals: {
-        document: "readonly",
-        location: "readonly",
-        history: "readonly",
-        fetch: "readonly",
-        EventSource: "readonly",
-        Event: "readonly",
-        CSS: "readonly",
-        navigator: "readonly",
-        FormData: "readonly",
-        localStorage: "readonly",
-        setTimeout: "readonly",
-        clearTimeout: "readonly",
-      },
     },
   },
   {

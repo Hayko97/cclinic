@@ -380,7 +380,7 @@ describe("a change with QA off (FR-MCP-085 to FR-MCP-087)", () => {
     for (const reply of [await call("qa_handoff"), await call("qa_report", { passed: true })]) {
       expect(reply).toMatchObject({ status: "refused", isError: true });
       expect(String(reply["message"])).toContain("luseen tasks qa 1 on");
-      expect(String(reply["message"])).toContain("GUI");
+      expect(String(reply["message"])).not.toContain("GUI");
     }
     expect(saved(root, "task-1").qaRuns).toEqual([]);
   });

@@ -624,7 +624,8 @@ describe("safety and limits", () => {
     const { code, stderr } = await luseen([root, "--yes"]);
     expect(code).toBe(2);
     expect(stderr).toContain(`Nothing to analyse in ${realpathSync(root)}.`);
-    expect(stderr).toContain("`luseen gui` to start a new project with the PM");
+    expect(stderr).toContain("Run `luseen` in a terminal, or ask Claude Code, to start a new project with the PM");
+    expect(stderr).not.toContain("luseen gui");
   });
 
   it("TC-CLI-085: an empty folder's dry run is empty, exits 0, and writes nothing", async () => {
@@ -643,14 +644,14 @@ describe("safety and limits", () => {
     expect(stderr).toContain("No files to analyse remain after the exclusion rules");
   });
 
-  it("TC-CLI-084 (QA): an empty folder with only .git, with --yes, exits 2 naming luseen and luseen gui, with no calls", async () => {
+  it("TC-CLI-084 (QA): an empty folder with only .git, with --yes, exits 2 naming luseen and Claude Code, with no calls", async () => {
     const root = makeTempFolder();
     mkdirSync(path.join(root, ".git"));
     const record = path.join(makeTempFolder(), "c.jsonl");
     const { code, stderr } = await luseen([root, "--yes"], { env: { FAKE_CLAUDE_RECORD: record } });
     expect(code).toBe(2);
     expect(stderr).toContain(`Nothing to analyse in ${realpathSync(root)}.`);
-    expect(stderr).toContain("Run `luseen` in a terminal or `luseen gui` to start a new project with the PM");
+    expect(stderr).toContain("Run `luseen` in a terminal, or ask Claude Code, to start a new project with the PM");
     expect(existsSync(record)).toBe(false);
     expect(readdirSync(root)).toEqual([".git"]);
   });

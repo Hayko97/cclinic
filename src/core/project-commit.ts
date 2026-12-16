@@ -65,7 +65,7 @@ export function withIgnoreLines(existing: string, lines: readonly string[], head
   return `${[...current.slice(0, end), ...missing, ...current.slice(end)].join("\n")}\n`;
 }
 
-/** What committing the project did, for the terminal and the GUI (FR-AUTO-044, FR-AUTO-045, FR-GUI-091). */
+/** What committing the project did, for the terminal (FR-AUTO-044, FR-AUTO-045). */
 export function describeProjectCommit(commit: ProjectCommit): string {
   const lines = [
     ...(commit.hasCreatedRepository ? ["Created a Git repository."] : []),

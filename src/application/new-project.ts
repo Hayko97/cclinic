@@ -2,7 +2,7 @@
  * A new project from an empty folder (spec: roadmap-planning FR-PLAN-047 to FR-PLAN-061): the PM's brief becomes
  * README.md, luseen writes the specs, the PM proposes the first roadmap, and the designer makes the design system.
  * Once the brief is approved, the rest needs no other approval (FR-PLAN-061).
- * The same for the terminal and the GUI; each says how the specs and the design step run.
+ * The terminal says how the specs and the design step run.
  */
 import { BRIEF_FILE } from "../core/constants/agents.js";
 import { DESIGN_SYSTEM_PATH, STYLE_GUIDE_PATH } from "../core/design.js";
@@ -225,7 +225,7 @@ export function projectSummary(ports: ProjectPorts, session: PlanSession): strin
     `- ${files.length === 0 ? BRIEF_FILE : files.join(", ")}`,
     `- Specs in ${folder}: ${names.join(", ") || "none"}`,
     `- ${session.outcome ?? "No roadmap was saved."}`,
-    // FR-PLAN-054, FR-GUI-089: the design system's paths.
+    // FR-PLAN-054: the design system's paths.
     ...(ports.hasDesign() ? [`- The design system: ${DESIGN_SYSTEM_PATH} and ${STYLE_GUIDE_PATH}`] : []),
     "",
     taskId === null
@@ -270,7 +270,7 @@ export async function nextProjectStep(
 
 /**
  * FR-ONB-019: what to do next, changing nothing, for a status call: only plan_resume, from the session that holds the
- * setup, moves it on, so a status call never takes a step the terminal or the GUI is running.
+ * setup, moves it on, so a status call never takes a step the terminal is running.
  */
 export async function describeProjectStep(ports: ProjectPorts, id: string, version: string): Promise<string> {
   const session = await readSession(ports, id);

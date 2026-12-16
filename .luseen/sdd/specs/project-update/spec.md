@@ -69,5 +69,4 @@ luseen update
 - Committing, staging or pushing.
 - Updating other npm packages, or the project's own dependencies.
 - Removing toolkit entries the stack no longer needs. They are listed as "no longer recommended" and kept.
-- A GUI button for the update.
 - Updating luseen automatically without asking (beyond `--yes`).

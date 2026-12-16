@@ -40,8 +40,6 @@ export interface AgentRequest extends AgentToolSettings {
   readonly mcpConfig?: Record<string, unknown>;
   /** Called with each stream event, such as a tool call, as it arrives. */
   readonly onEvent?: (event: unknown) => void;
-  /** FR-AUTO-041: called with each plan-limits report Claude Code makes during the call. */
-  readonly onLimits?: (limits: PlanLimits) => void;
 }
 
 export interface AgentResult {
@@ -110,7 +108,6 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
       const reported = limitsFromEvent(event, new Date());
       if (reported === undefined) return;
       limits = reported;
-      request.onLimits?.(reported);
     },
   });
   try {

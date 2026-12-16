@@ -45,7 +45,7 @@ export async function migrateUserSettings(environment: NodeJS.ProcessEnv, report
   }
 }
 
-/** The folder the command will work on: `-C, --dir` wins over a path, as in `luseen gui`. */
+/** The folder the command will work on: `-C, --dir` wins over a path. */
 export function projectFolderOf(command: Command): string | undefined {
   if (WITHOUT_PROJECT.has(command.name())) return undefined;
   const takesPath = command.registeredArguments[0]?.name() === "path";

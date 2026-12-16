@@ -1,16 +1,13 @@
-/** QA run 3 (DEF-3): resuming a new project stopped at its first roadmap, in the terminal and in the GUI (FR-PLAN-048, 053, 061). */
+/** QA run 3 (DEF-3): resuming a new project stopped at its first roadmap, in the terminal (FR-PLAN-048, 053, 061). */
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { CANCEL_SYMBOL, select, text } from "@clack/prompts";
-import { chromium, type Browser } from "@playwright/test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPlanStore } from "../../src/adapters/storage/plan-store.js";
 import { openTaskStore } from "../../src/adapters/storage/task-store.js";
-import type { PlanPanelView } from "../../src/application/gui-planning.js";
 import { runPlanCommand } from "../../src/cli/plan-command.js";
 import type { PlanSession, RoadmapProposal } from "../../src/core/planning.js";
 import { agentHarness, makeTempFolder, type FakeClaudeRule } from "../support/helpers.js";
-import { sendTo, startTestGui, type TestGui } from "../support/gui.js";
 
 vi.mock("@clack/prompts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@clack/prompts")>()),
@@ -23,24 +20,13 @@ const inputMock = vi.mocked(text);
 const selectMock = vi.mocked(select);
 
 const SLOW = 180_000;
-const WAIT = { timeout: 60_000, interval: 200 };
 const isTty = process.stdin.isTTY;
-let browser: Browser;
-const running: TestGui[] = [];
-
-beforeAll(async () => {
-  browser = await chromium.launch();
-}, 120_000);
-afterAll(async () => {
-  await browser.close();
-});
 beforeEach(() => {
   process.stdin.isTTY = true;
 });
-afterEach(async () => {
+afterEach(() => {
   process.stdin.isTTY = isTty;
   vi.resetAllMocks();
-  await Promise.all(running.splice(0).map((gui) => gui.stop()));
 });
 
 const BRIEF = [
@@ -219,61 +205,6 @@ describe("QA run 3 (DEF-3): resuming in the terminal after a stop at the first r
       expect(inputMock).not.toHaveBeenCalled();
       expect(roadmapTitles(root)).toEqual(["First release"]);
       expect(await onlySession(root)).toMatchObject({ status: "approved", project: { phase: "done" } });
-    },
-    SLOW,
-  );
-});
-
-describe("QA run 3 (DEF-3): a terminal session stopped at its roadmap, opened in the GUI", () => {
-  const every = (ms: number, run: () => Promise<void>) => {
-    const timer = setInterval(() => void run(), Math.min(ms, 200));
-    return () => {
-      clearInterval(timer);
-    };
-  };
-  const viewOf = async (gui: TestGui) =>
-    (JSON.parse((await sendTo(gui, "GET", "/api/plan")).body) as { plan: PlanPanelView }).plan;
-  const startGui = async (root: string) => {
-    const harness = agentHarness({ rules: WORKING, env: { FAKE_CLAUDE_FALLBACK: "1", FAKE_CLAUDE_DESIGN: "none" } });
-    const gui = await startTestGui(root, {}, { every }, harness.environment);
-    running.push(gui);
-    return gui;
-  };
-  const openAndFinish = async (root: string) => {
-    const gui = await startGui(root);
-    expect((await sendTo(gui, "POST", "/api/plan/open", { planId: "plan-1" })).status).toBe(200);
-    let retries = 0;
-    await vi.waitFor(async () => {
-      const view = await viewOf(gui);
-      if (view.open?.project?.phase === "done" && view.step === null) return;
-      if (view.notice?.action === "retry" && view.turn === null && view.step === null) {
-        retries += 1;
-        throw new Error(`a retry was needed: ${view.notice.message}`);
-      }
-      throw new Error("not done yet");
-    }, WAIT);
-    return retries;
-  };
-
-  it(
-    "FR-PLAN-048 (QA run 3): after a missing-tools stop in the terminal, opening it in the GUI saves the roadmap with no Retry",
-    async () => {
-      const root = emptyProject();
-      await stopForMissingTools(root);
-      expect(await openAndFinish(root)).toBe(0);
-      expect(roadmapTitles(root)).toEqual(["First release"]);
-      expect(await onlySession(root)).toMatchObject({ status: "approved", project: { phase: "done" } });
-    },
-    SLOW,
-  );
-
-  it(
-    "FR-PLAN-048 (QA run 3): after a no-proposal stop in the terminal, opening it in the GUI saves the roadmap with no Retry",
-    async () => {
-      const root = emptyProject();
-      await stopWithNoProposal(root);
-      expect(await openAndFinish(root)).toBe(0);
-      expect(roadmapTitles(root)).toEqual(["First release"]);
     },
     SLOW,
   );

@@ -116,13 +116,14 @@ async function connect(root: string, answers: string[] = [], options: { name?: s
 }
 
 describe("QA: the project's switch", () => {
-  it("TC-MCP-155: with a host that can't ask, turning the project off is refused naming luseen disable and the GUI", async () => {
+  it("TC-MCP-155, TC-GUI-199: with a host that can't ask, turning the project off is refused naming luseen disable, and no GUI", async () => {
     const root = makeProject();
     const { call } = await connect(root, [], { elicitation: false });
     const reply = await call("workflow_switch", { enabled: false });
     expect(reply).toMatchObject({ isError: true });
     expect(String(reply["message"])).toContain("luseen disable");
-    expect(String(reply["message"])).toContain("GUI");
+    expect(String(reply["message"])).toContain("luseen tasks disable <id>");
+    expect(String(reply["message"])).not.toMatch(/GUI|Workflow switch/);
     expect(existsSync(settingsFile(root))).toBe(false);
   });
 

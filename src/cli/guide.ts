@@ -137,8 +137,8 @@ STEP 5: WORK WITH YOUR CODING AGENT
     review-doc       "Use review-doc to show how the user-login change will look."
     review-code      "Use review-code to review my uncommitted changes."
 
-  Roadmaps are created only by the PM agent: "luseen plan", the GUI, or your
-  agent with luseen's MCP server, after you approve. Tasks are kept
+  Roadmaps are created only by the PM agent: "luseen plan", or your agent
+  with luseen's MCP server, after you approve. Tasks are kept
   in .luseen/tasks.db. On each prompt, your agent checks for open tasks, and
   asks whether to work on one, remove it, or keep it.
 

@@ -1,4 +1,4 @@
-/** QA: the work-round change (code review run 2, task 80) leaves every other step kind as it was (FR-GUI-056, FR-GUI-092). */
+/** QA: the work-round change (code review run 2, task 80) leaves every other step kind as it was. */
 import { describe, expect, it } from "vitest";
 import type { AgentSession } from "./automation.js";
 import { runSteps } from "./task-steps.js";
