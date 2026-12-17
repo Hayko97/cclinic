@@ -11,3 +11,4 @@ AGENTS.md
 CLAUDE.md
 plugins/
 .claude-plugin/
+.mcp.json
